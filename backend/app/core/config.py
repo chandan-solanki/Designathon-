@@ -1,0 +1,81 @@
+from functools import lru_cache
+from typing import Literal
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """App configuration, loaded from environment variables / .env.
+
+    Field names mirror backend/.env.example. The PROVIDER_* fields use
+    Literal types so an invalid provider name fails validation at startup
+    instead of surfacing as a runtime AttributeError deep in the container.
+    """
+
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # --- Provider switches -------------------------------------------------
+    provider_storage: Literal["local", "azure"] = "local"
+    provider_document_parser: Literal["local", "azure"] = "local"
+    provider_embedding: Literal["openai", "azure"] = "openai"
+    provider_llm: Literal["openai", "azure"] = "openai"
+    provider_vector_search: Literal["local", "azure"] = "local"
+    provider_metadata_db: Literal["sqlite", "cosmos"] = "sqlite"
+    provider_identity: Literal["mock", "entra"] = "mock"
+
+    # --- App -----------------------------------------------------------
+    app_env: str = "development"
+    backend_cors_origins: str = "http://localhost:3000"
+
+    # --- Local providers -----------------------------------------------
+    local_upload_dir: str = "./data/uploads"
+    local_chroma_dir: str = "./data/chroma"
+    sqlite_db_path: str = "./data/app.db"
+    dev_jwt_secret: str = ""
+
+    # --- OpenAI (non-Azure) ----------------------------------------------
+    openai_api_key: str = ""
+    openai_chat_model: str = "gpt-4o-mini"
+    openai_embedding_model: str = "text-embedding-3-small"
+
+    # --- Retrieval / chat constants ----------------------------------------
+    retrieval_top_k: int = 5
+    retrieval_no_match_threshold: float = 0.35
+    history_max_turns: int = 10
+    history_token_budget: int = 2000
+
+    # --- Azure OpenAI --------------------------------------------------
+    azure_openai_endpoint: str = ""
+    azure_openai_api_key: str = ""
+    azure_openai_chat_deployment: str = ""
+    azure_openai_embedding_deployment: str = ""
+
+    # --- Azure AI Search -------------------------------------------------
+    azure_search_endpoint: str = ""
+    azure_search_api_key: str = ""
+    azure_search_index_name: str = ""
+
+    # --- Azure AI Document Intelligence -------------------------------------
+    azure_docintel_endpoint: str = ""
+    azure_docintel_api_key: str = ""
+
+    # --- Azure Blob Storage ----------------------------------------------
+    azure_storage_connection_string: str = ""
+    azure_storage_container_name: str = ""
+
+    # --- Azure Cosmos DB -------------------------------------------------
+    cosmos_db_connection_string: str = ""
+    cosmos_db_database_name: str = ""
+
+    # --- Azure Entra ID --------------------------------------------------
+    azure_tenant_id: str = ""
+    azure_client_id: str = ""
+    azure_client_secret: str = ""
+
+    # --- Monitoring ------------------------------------------------------
+    applicationinsights_connection_string: str = ""
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
