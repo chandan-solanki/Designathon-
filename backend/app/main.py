@@ -18,10 +18,19 @@ def create_app() -> FastAPI:
     try:
         app.state.container = build_container(settings)
         app.state.provider_error = None
-    except NotImplementedError as exc:
+    except Exception as exc:  # noqa: BLE001 - see comment below
+        # Broad on purpose during the multi-sprint provider-wiring rollout
+        # (Sprints 3-8): build_container() is expected to fail for entirely
+        # legitimate reasons until every provider exists (NotImplementedError
+        # for unwired fields), but a partially-configured local provider can
+        # also fail at construction time (e.g. AsyncOpenAI() raises if
+        # OPENAI_API_KEY isn't set yet). Either way the app must still boot
+        # so /health can report status instead of crash-looping. Once wiring
+        # is complete (post-Sprint 8) this should narrow to only the
+        # exceptions real providers can actually raise.
         app.state.container = None
         app.state.provider_error = str(exc)
-        logger.warning("Provider wiring not yet implemented: %s", exc)
+        logger.warning("Provider wiring not yet complete: %s", exc)
 
     app.include_router(health.router, prefix="/api/v1")
 

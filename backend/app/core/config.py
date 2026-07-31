@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     # --- Provider switches -------------------------------------------------
     provider_storage: Literal["local", "azure"] = "local"
     provider_document_parser: Literal["local", "azure"] = "local"
-    provider_embedding: Literal["openai", "azure"] = "openai"
+    provider_embedding: Literal["openai", "ollama", "azure"] = "openai"
     provider_llm: Literal["openai", "azure"] = "openai"
     provider_vector_search: Literal["local", "azure"] = "local"
     provider_metadata_db: Literal["sqlite", "cosmos"] = "sqlite"
@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_chat_model: str = "gpt-4o-mini"
     openai_embedding_model: str = "text-embedding-3-small"
+
+    # --- Ollama (local, offline alternative to OpenAI embeddings) ----------
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_embedding_model: str = "nomic-embed-text"
 
     # --- Retrieval / chat constants ----------------------------------------
     retrieval_top_k: int = 5
