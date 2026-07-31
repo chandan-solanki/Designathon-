@@ -9,7 +9,11 @@ import sys
 from pathlib import Path
 
 DOMAIN_ROOT = Path(__file__).resolve().parents[2] / "app" / "domain"
-ALLOWED_THIRD_PARTY = {"pydantic"}
+# tiktoken is a deterministic, offline tokenizer with no vendor lock-in and no
+# network calls — chunking behavior is identical regardless of which LLM
+# provider is active (see roadmap §12), so it's a domain-layer utility like
+# pydantic, not a provider SDK in the sense this guard exists to catch.
+ALLOWED_THIRD_PARTY = {"pydantic", "tiktoken"}
 
 
 def _top_level_module(name: str) -> str:
