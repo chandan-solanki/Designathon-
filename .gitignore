@@ -1,0 +1,32 @@
+# Python (backend, uv-managed)
+backend/.venv/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local runtime data (sqlite db, chroma persistence, uploaded files, embedding cache)
+backend/data/
+
+# Env files — never commit secrets, only .env.example is tracked
+.env
+.env.*
+!.env.example
+
+# Node / Next.js (frontend)
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/.turbo/
+frontend/coverage/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Claude Code personal/local settings (project settings.json stays tracked)
+.claude/settings.local.json
