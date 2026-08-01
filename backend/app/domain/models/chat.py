@@ -37,11 +37,21 @@ class ChatMessage(BaseModel):
 
 
 class AuditEntry(BaseModel):
+    """A generic audit record. `action` names the event (e.g.
+    "document.upload", "document.delete", "document.reindex" — Sprint 5;
+    "chat.query" — Sprint 6+). The chat-specific fields below are only
+    populated for chat/query actions; `resource_id`/`detail` cover
+    everything else (see roadmap §6, extended in Sprint 5 since the
+    original schema was chat-query-shaped only)."""
+
     id: str
     user_id: str
-    query: str
-    rewritten_query: str
-    retrieved_chunk_ids: list[str]
-    answer_snippet: str
-    latency_ms: float
+    action: str
     timestamp: datetime
+    resource_id: str | None = None
+    detail: str | None = None
+    query: str | None = None
+    rewritten_query: str | None = None
+    retrieved_chunk_ids: list[str] = Field(default_factory=list)
+    answer_snippet: str | None = None
+    latency_ms: float | None = None

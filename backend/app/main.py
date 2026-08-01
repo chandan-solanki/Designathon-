@@ -2,7 +2,7 @@ import logging
 
 from fastapi import FastAPI
 
-from app.api.v1 import health
+from app.api.v1 import admin, documents, health
 from app.core.config import get_settings
 from app.core.container import build_container
 
@@ -33,6 +33,8 @@ def create_app() -> FastAPI:
         logger.warning("Provider wiring not yet complete: %s", exc)
 
     app.include_router(health.router, prefix="/api/v1")
+    app.include_router(documents.router, prefix="/api/v1")
+    app.include_router(admin.router, prefix="/api/v1")
 
     return app
 

@@ -1,0 +1,71 @@
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from app.api.deps import get_container
+from app.core.container import ProviderContainer
+from app.domain.interfaces.embedding_service import EmbeddingService
+from app.main import app
+from app.providers.local.chroma_vector_search_service import ChromaVectorSearchService
+from app.providers.local.local_filesystem_storage_service import LocalFilesystemStorageService
+from app.providers.local.local_pdf_parser_service import LocalPdfParserService
+from app.providers.local.sqlite_audit_log_repository import SqliteAuditLogRepository
+from app.providers.local.sqlite_chat_history_repository import SqliteChatHistoryRepository
+from app.providers.local.sqlite_document_metadata_repository import (
+    SqliteDocumentMetadataRepository,
+)
+from app.providers.local.sqlite_models import build_engine, build_sessionmaker, create_all
+from app.providers.local.unimplemented_identity_provider import UnimplementedIdentityProvider
+from app.providers.local.unimplemented_llm_service import UnimplementedLLMService
+
+
+class FakeEmbeddingService(EmbeddingService):
+    """Deterministic, network-free stand-in so API tests can exercise the
+    real local storage/parsing/chunking/vector-search/SQLite stack without
+    a live OpenAI/Ollama call — same pattern as the fake used in
+    tests/unit/test_ingestion_service.py."""
+
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        return [[float(len(text))] for text in texts]
+
+
+async def _build_test_container(tmp_path: Path) -> ProviderContainer:
+    engine = build_engine(str(tmp_path / "app.db"))
+    await create_all(engine)
+    sessionmaker = build_sessionmaker(engine)
+    return ProviderContainer(
+        storage=LocalFilesystemStorageService(base_dir=tmp_path / "uploads"),
+        parser=LocalPdfParserService(),
+        embedding=FakeEmbeddingService(),
+        vector_search=ChromaVectorSearchService(persist_dir=tmp_path / "chroma"),
+        llm=UnimplementedLLMService(),
+        identity=UnimplementedIdentityProvider(),
+        chat_history=SqliteChatHistoryRepository(sessionmaker),
+        doc_metadata=SqliteDocumentMetadataRepository(sessionmaker),
+        audit_log=SqliteAuditLogRepository(sessionmaker),
+    )
+
+
+@pytest.fixture
+async def test_container(tmp_path: Path) -> ProviderContainer:
+    """A ProviderContainer wired to real local providers rooted at this
+    test's tmp_path — isolated from the real backend/data/ the app.main
+    singleton points at (see `async_client` below)."""
+    return await _build_test_container(tmp_path)
+
+
+@pytest.fixture
+async def async_client(test_container: ProviderContainer) -> AsyncIterator[AsyncClient]:
+    """Exercises the real app.main.app routing/DI graph, with get_container
+    overridden to the isolated `test_container` fixture instead of the real
+    .env-configured singleton (which points at backend/data/ and would
+    otherwise be polluted by every test run)."""
+    app.dependency_overrides[get_container] = lambda: test_container
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
+
+    app.dependency_overrides.pop(get_container, None)

@@ -69,6 +69,30 @@ class IngestionService:
 
         return await self._doc_metadata.get(document_id)
 
+    async def reindex(self, document_id: str) -> Document:
+        """Re-runs parse -> chunk -> embed -> index from the already-stored
+        file (no re-upload) — see roadmap §18. Purges the document's old
+        vectors before indexing the freshly parsed ones, so a reindex never
+        leaves stale chunks behind if section boundaries shifted."""
+        document = await self._doc_metadata.get(document_id)
+        content = await self._storage.download(document.storage_uri)
+        await self._vector_search.delete_by_document(document_id)
+
+        try:
+            await self._run_pipeline(
+                document_id=document_id,
+                filename=document.filename,
+                content=content,
+                acl_tags=document.acl_tags,
+            )
+        except Exception as exc:
+            await self._doc_metadata.update_status(
+                document_id, DocumentStatus.FAILED, error_message=str(exc)
+            )
+            raise
+
+        return await self._doc_metadata.get(document_id)
+
     async def _run_pipeline(
         self, *, document_id: str, filename: str, content: bytes, acl_tags: list[str]
     ) -> None:

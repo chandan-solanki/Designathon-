@@ -183,3 +183,88 @@ async def test_ingest_propagates_unexpected_embedder_failure_and_records_failed_
     stored = await doc_metadata.get("doc-3")
     assert stored.status == DocumentStatus.FAILED
     assert stored.error_message == "embedding API is down"
+
+
+async def test_reindex_reparses_from_stored_file_and_replaces_vectors() -> None:
+    storage = FakeStorageService()
+    vector_search = FakeVectorSearchService()
+    doc_metadata = FakeDocumentMetadataRepository()
+    service = IngestionService(
+        storage=storage,
+        parser=FakeParserService(_parsed_document_with_text()),
+        chunker=ChunkingService(),
+        embedder=FakeEmbeddingService(),
+        vector_search=vector_search,
+        doc_metadata=doc_metadata,
+    )
+    await service.ingest(
+        document_id="doc-5",
+        filename="doc.pdf",
+        content_type="application/pdf",
+        content=b"%PDF-fake%",
+        acl_tags=["AllEmployees"],
+        uploaded_by="alice",
+    )
+    assert len(vector_search.indexed) == 1
+    old_chunk_id = vector_search.indexed[0].id
+
+    result = await service.reindex("doc-5")
+
+    assert result.status == DocumentStatus.INDEXED
+    # delete_by_document() + index() replaced, rather than accumulated, the
+    # document's chunks — and chunk() minted a fresh id, proving parse/chunk
+    # genuinely re-ran rather than reusing the original chunks.
+    assert len(vector_search.indexed) == 1
+    assert vector_search.indexed[0].id != old_chunk_id
+
+
+async def test_reindex_missing_document_raises_key_error() -> None:
+    service = IngestionService(
+        storage=FakeStorageService(),
+        parser=FakeParserService(_parsed_document_with_text()),
+        chunker=ChunkingService(),
+        embedder=FakeEmbeddingService(),
+        vector_search=FakeVectorSearchService(),
+        doc_metadata=FakeDocumentMetadataRepository(),
+    )
+
+    with pytest.raises(KeyError):
+        await service.reindex("missing")
+
+
+async def test_reindex_propagates_failure_and_records_failed_status() -> None:
+    storage = FakeStorageService()
+    vector_search = FakeVectorSearchService()
+    doc_metadata = FakeDocumentMetadataRepository()
+    parser = FakeParserService(_parsed_document_with_text())
+    working_service = IngestionService(
+        storage=storage,
+        parser=parser,
+        chunker=ChunkingService(),
+        embedder=FakeEmbeddingService(),
+        vector_search=vector_search,
+        doc_metadata=doc_metadata,
+    )
+    await working_service.ingest(
+        document_id="doc-6",
+        filename="doc.pdf",
+        content_type="application/pdf",
+        content=b"%PDF-fake%",
+        acl_tags=["AllEmployees"],
+        uploaded_by="alice",
+    )
+
+    failing_service = IngestionService(
+        storage=storage,
+        parser=parser,
+        chunker=ChunkingService(),
+        embedder=ExplodingEmbeddingService(),
+        vector_search=vector_search,
+        doc_metadata=doc_metadata,
+    )
+
+    with pytest.raises(RuntimeError, match="embedding API is down"):
+        await failing_service.reindex("doc-6")
+
+    stored = await doc_metadata.get("doc-6")
+    assert stored.status == DocumentStatus.FAILED

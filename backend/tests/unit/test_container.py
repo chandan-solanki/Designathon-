@@ -1,9 +1,11 @@
+import asyncio
 from pathlib import Path
 
 import pytest
 
 from app.core.config import Settings
 from app.core.container import (
+    ProviderContainer,
     _build_embedding,
     _build_parser,
     _build_storage,
@@ -14,12 +16,20 @@ from app.providers.local.chroma_vector_search_service import ChromaVectorSearchS
 from app.providers.local.local_filesystem_storage_service import LocalFilesystemStorageService
 from app.providers.local.local_pdf_parser_service import LocalPdfParserService
 from app.providers.local.openai_embedding_service import OpenAIEmbeddingService
+from app.providers.local.sqlite_audit_log_repository import SqliteAuditLogRepository
+from app.providers.local.sqlite_chat_history_repository import SqliteChatHistoryRepository
+from app.providers.local.sqlite_document_metadata_repository import (
+    SqliteDocumentMetadataRepository,
+)
+from app.providers.local.unimplemented_identity_provider import UnimplementedIdentityProvider
+from app.providers.local.unimplemented_llm_service import UnimplementedLLMService
 
 
 def _settings(tmp_path: Path, **overrides: object) -> Settings:
     defaults: dict[str, object] = {
         "local_upload_dir": str(tmp_path / "uploads"),
         "local_chroma_dir": str(tmp_path / "chroma"),
+        "sqlite_db_path": str(tmp_path / "app.db"),
         "openai_api_key": "test-key",
     }
     defaults.update(overrides)
@@ -50,8 +60,72 @@ def test_vector_search_provider_resolves_to_chroma_when_configured(tmp_path: Pat
     assert isinstance(_build_vector_search(settings), ChromaVectorSearchService)
 
 
-def test_build_container_still_raises_naming_the_unwired_providers(tmp_path: Path) -> None:
+def test_build_container_resolves_every_field(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, provider_embedding="openai")
+
+    container = build_container(settings)
+
+    assert isinstance(container.storage, LocalFilesystemStorageService)
+    assert isinstance(container.parser, LocalPdfParserService)
+    assert isinstance(container.embedding, OpenAIEmbeddingService)
+    assert isinstance(container.vector_search, ChromaVectorSearchService)
+    assert isinstance(container.chat_history, SqliteChatHistoryRepository)
+    assert isinstance(container.doc_metadata, SqliteDocumentMetadataRepository)
+    assert isinstance(container.audit_log, SqliteAuditLogRepository)
+    # Intentionally unimplemented until Sprint 6 (llm) / Sprint 8 (identity) —
+    # present so the container is one always-buildable object graph, but
+    # calling either raises (covered by their own provider unit tests).
+    assert isinstance(container.llm, UnimplementedLLMService)
+    assert isinstance(container.identity, UnimplementedIdentityProvider)
+
+
+def test_build_container_creates_sqlite_db_file(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
 
-    with pytest.raises(NotImplementedError, match="llm"):
+    build_container(settings)
+
+    assert Path(settings.sqlite_db_path).exists()
+
+
+def test_metadata_db_provider_other_than_sqlite_raises_not_implemented(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, provider_metadata_db="cosmos")
+
+    with pytest.raises(NotImplementedError, match="Cosmos"):
         build_container(settings)
+
+
+def test_build_container_works_when_called_from_a_running_event_loop(tmp_path: Path) -> None:
+    """Regression test for a real bug: `uvicorn app.main:app` imports
+    app.main (which runs build_container() via main.py's module-level
+    `app = create_app()`) *from inside uvicorn's own already-running event
+    loop* — it defers the app import until `Server.serve()`, itself started
+    via `asyncio.run()`. pytest, by contrast, imports modules during plain
+    synchronous collection, so a build_container() that only worked "outside
+    any running loop" passed every test here yet raised "asyncio.run()
+    cannot be called from a running event loop" (surfaced to callers as a
+    503) the moment it was actually run under uvicorn. build_container()
+    must not assume no loop is running."""
+    settings = _settings(tmp_path)
+
+    async def _call_from_running_loop() -> ProviderContainer:
+        return build_container(settings)
+
+    container = asyncio.run(_call_from_running_loop())
+
+    assert isinstance(container.doc_metadata, SqliteDocumentMetadataRepository)
+
+
+def test_repositories_resolved_by_build_container_are_usable(tmp_path: Path) -> None:
+    """The async engine backing each repository must still work once awaited
+    from a *different* event loop than build_container() itself ran in —
+    e.g. built once at uvicorn startup, then used across many later
+    request-handling loop iterations."""
+    settings = _settings(tmp_path)
+    container = build_container(settings)
+
+    async def _exercise() -> None:
+        assert await container.doc_metadata.list() == []
+        assert await container.chat_history.list_sessions("alice") == []
+        assert await container.audit_log.list() == []
+
+    asyncio.run(_exercise())

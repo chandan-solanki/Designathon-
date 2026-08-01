@@ -10,11 +10,19 @@ from app.domain.interfaces.identity_provider import IdentityProvider
 from app.domain.interfaces.llm_service import LLMService
 from app.domain.interfaces.storage_service import StorageService
 from app.domain.interfaces.vector_search_service import VectorSearchService
+from app.providers.local import sqlite_models
 from app.providers.local.chroma_vector_search_service import ChromaVectorSearchService
 from app.providers.local.local_filesystem_storage_service import LocalFilesystemStorageService
 from app.providers.local.local_pdf_parser_service import LocalPdfParserService
 from app.providers.local.ollama_embedding_service import OllamaEmbeddingService
 from app.providers.local.openai_embedding_service import OpenAIEmbeddingService
+from app.providers.local.sqlite_audit_log_repository import SqliteAuditLogRepository
+from app.providers.local.sqlite_chat_history_repository import SqliteChatHistoryRepository
+from app.providers.local.sqlite_document_metadata_repository import (
+    SqliteDocumentMetadataRepository,
+)
+from app.providers.local.unimplemented_identity_provider import UnimplementedIdentityProvider
+from app.providers.local.unimplemented_llm_service import UnimplementedLLMService
 
 
 @dataclass
@@ -63,32 +71,53 @@ def _build_vector_search(settings: Settings) -> VectorSearchService:
     raise NotImplementedError("AzureAISearchService lands in Sprint 18.")
 
 
+def _build_repositories(
+    settings: Settings,
+) -> tuple[ChatHistoryRepository, DocumentMetadataRepository, AuditLogRepository]:
+    if settings.provider_metadata_db != "sqlite":
+        raise NotImplementedError("Cosmos DB repositories land in Sprint 19.")
+
+    # Schema creation runs synchronously (see create_all_sync's docstring) —
+    # build_container() must work whether or not the caller already has an
+    # event loop running (real uvicorn does; plain scripts/pytest don't), and
+    # only a sync bootstrap is safe in both cases.
+    sqlite_models.create_all_sync(settings.sqlite_db_path)
+    engine = sqlite_models.build_engine(settings.sqlite_db_path)
+    sessionmaker = sqlite_models.build_sessionmaker(engine)
+
+    return (
+        SqliteChatHistoryRepository(sessionmaker),
+        SqliteDocumentMetadataRepository(sessionmaker),
+        SqliteAuditLogRepository(sessionmaker),
+    )
+
+
 def build_container(settings: Settings) -> ProviderContainer:
     """Builds a ProviderContainer from Settings.PROVIDER_* switches.
 
-    As of Sprint 4, storage/parser/embedding/vector_search resolve to real
-    local providers (constructed below to prove the wiring works). The
-    remaining five fields — llm (Sprint 6), identity (Sprint 8), and the
-    three repositories (Sprint 5) — don't exist yet, so a full
-    ProviderContainer still can't be constructed. This raises loudly rather
-    than returning a half-populated container, so any code path that
-    accidentally runs before every provider exists fails at startup
-    instead of hitting a silent AttributeError deep inside a service.
+    As of Sprint 5, every field resolves: storage/parser/embedding/
+    vector_search (Sprint 4) plus chat_history/doc_metadata/audit_log
+    (Sprint 5, SQLite-backed). llm and identity resolve to
+    `Unimplemented*` placeholders — they satisfy their ABCs (so the
+    container is a single, always-buildable object graph per the
+    "one runtime object graph" rule) but raise NotImplementedError if any
+    method is actually called. Nothing in Sprint 5 calls them: chat/search
+    endpoints land in Sprint 6, auth in Sprint 8, per the roadmap.
     """
-    _build_storage(settings)
-    _build_parser(settings)
-    _build_embedding(settings)
-    _build_vector_search(settings)
+    storage = _build_storage(settings)
+    parser = _build_parser(settings)
+    embedding = _build_embedding(settings)
+    vector_search = _build_vector_search(settings)
+    chat_history, doc_metadata, audit_log = _build_repositories(settings)
 
-    raise NotImplementedError(
-        "storage/parser/embedding/vector_search providers are wired "
-        f"(provider_storage={settings.provider_storage!r}, "
-        f"provider_document_parser={settings.provider_document_parser!r}, "
-        f"provider_embedding={settings.provider_embedding!r}, "
-        f"provider_vector_search={settings.provider_vector_search!r}), but "
-        f"llm (provider_llm={settings.provider_llm!r}, Sprint 6), identity "
-        f"(provider_identity={settings.provider_identity!r}, Sprint 8), and "
-        f"chat_history/doc_metadata/audit_log "
-        f"(provider_metadata_db={settings.provider_metadata_db!r}, Sprint 5) "
-        "are not implemented yet."
+    return ProviderContainer(
+        storage=storage,
+        parser=parser,
+        embedding=embedding,
+        vector_search=vector_search,
+        llm=UnimplementedLLMService(),
+        identity=UnimplementedIdentityProvider(),
+        chat_history=chat_history,
+        doc_metadata=doc_metadata,
+        audit_log=audit_log,
     )
