@@ -72,7 +72,7 @@ def test_build_container_resolves_every_field(tmp_path: Path) -> None:
     assert isinstance(container.chat_history, SqliteChatHistoryRepository)
     assert isinstance(container.doc_metadata, SqliteDocumentMetadataRepository)
     assert isinstance(container.audit_log, SqliteAuditLogRepository)
-    # Intentionally unimplemented until Sprint 6 (llm) / Sprint 8 (identity) —
+    # Intentionally unimplemented until Sprint 7 (llm) / Sprint 9 (identity) —
     # present so the container is one always-buildable object graph, but
     # calling either raises (covered by their own provider unit tests).
     assert isinstance(container.llm, UnimplementedLLMService)

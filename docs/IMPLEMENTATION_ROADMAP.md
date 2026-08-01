@@ -59,15 +59,17 @@ Everything below builds on top of these four decisions plus everything already f
 |---|---|---|
 | **A. Foundation** | Repo tooling, config system, domain models/interfaces, DI container | 1–2 |
 | **B. Local Ingestion** | Upload → parse → chunk → embed → index, fully local | 3–5 |
-| **C. Local RAG** | Retrieval, prompt orchestration, generation, citations, chat history | 6–9 |
-| **D. Frontend (against local backend)** | Next.js chat + admin UI, dev-login auth | 10–13 |
-| **E. Hardening** | Unit/integration/contract tests, Dockerized local stack | 14–15 |
-| **F. Azure Providers** | Implement every Azure provider behind the same interfaces | 16–19 |
-| **G. Cutover & Deploy** | Config-flip migration, Container Apps / Static Web Apps, monitoring | 20–21 |
-| **H. Polish & Demo** | Edge cases, demo script, stretch backlog | 22 |
+| **C. Local RAG** | Search, retrieval, prompt orchestration, generation, citations, chat history | 6–10 |
+| **D. Frontend (against local backend)** | Next.js chat + admin UI, dev-login auth | 11–14 |
+| **E. Hardening** | Unit/integration/contract tests, Dockerized local stack | 15–16 |
+| **F. Azure Providers** | Implement every Azure provider behind the same interfaces | 17–20 |
+| **G. Cutover & Deploy** | Config-flip migration, Container Apps / Static Web Apps, monitoring | 21–22 |
+| **H. Polish & Demo** | Edge cases, demo script, stretch backlog | 23 |
 
-**Local MVP checkpoint** = end of Phase E (Sprint 15): full app runs with `docker-compose up`, no Azure account needed, governance/citations/chat history all real.
-**Azure-ready checkpoint** = end of Phase G (Sprint 21): same app, same UI, `PROVIDER_*=azure` everywhere, deployed.
+**Local MVP checkpoint** = end of Phase E (Sprint 16): full app runs with `docker-compose up`, no Azure account needed, governance/citations/chat history all real.
+**Azure-ready checkpoint** = end of Phase G (Sprint 22): same app, same UI, `PROVIDER_*=azure` everywhere, deployed.
+
+**Note on Sprint 6:** originally scoped as a single "LLM Provider + Retrieval Service + Prompt Orchestration + Citations" sprint. Split during execution into Sprint 6 (pure-retrieval `SearchService` + `POST /api/v1/search`, no LLM — prove the embed → vector-search → ACL-filter path end to end and callable over HTTP before generation exists) and Sprint 7 (`OpenAILLMService`, BM25/RRF hybrid retrieval, prompt orchestration, citations, building on Sprint 6's `SearchService`). Every sprint number from the original 6 onward shifted by +1 to make room; see §21 for the current breakdown.
 
 ---
 
@@ -147,10 +149,10 @@ frontend/
   Dockerfile
   .env.example
 
-infra/                      # Bicep modules, one per Azure service, Sprint 16
+infra/                      # Bicep modules, one per Azure service, Sprint 17
 scripts/                    # seed_sample_docs.py, migrate_local_to_azure.py, derive_threshold.py
 sample_docs/                 # created Sprint 1 — 3-5 sample PDFs/docx for pipeline validation
-docker-compose.yml           # Sprint 15
+docker-compose.yml           # Sprint 16
 ```
 
 ---
@@ -211,7 +213,7 @@ Next.js 15 App Router + TypeScript + Tailwind + shadcn/ui. **No Azure/OpenAI SDK
 **Expected output:** chat UI that streams tokens and renders a citation footer; admin UI that blocks upload submission until ACL tags are chosen.
 **Acceptance criteria:** no `fetch` call in `components/` or `app/` targets anything other than same-origin `/api/*`; Lighthouse/basic a11y pass on chat page.
 **Testing strategy:** component tests (Vitest + React Testing Library) for MessageList/CitationFooter/UploadForm tag-gating; Playwright smoke test for full chat round-trip against a running local backend.
-**Risks:** SSE-through-Next.js-proxy can be finicky with buffering — mitigated by explicitly disabling response buffering on the proxy route and testing streaming early (Sprint 12), not after the UI is built.
+**Risks:** SSE-through-Next.js-proxy can be finicky with buffering — mitigated by explicitly disabling response buffering on the proxy route and testing streaming early (Sprint 13), not after the UI is built.
 
 ---
 
@@ -241,7 +243,7 @@ No migrations tool needed for hackathon scope — `Base.metadata.create_all()` o
 **Expected output:** repositories that satisfy the `domain/interfaces/` ABCs, tested independent of any API route.
 **Acceptance criteria:** contract test suite (§14) passes against the SQLite repos.
 **Testing strategy:** unit tests with an in-memory SQLite DB (`sqlite+aiosqlite:///:memory:`) and a temp-dir Chroma client.
-**Risks:** Chroma `where` filter syntax for multi-value ACL matching (a chunk tagged `["Finance","AllEmployees"]` matching a user in `["HR","AllEmployees"]`) needs an explicit "any overlap" query, not exact match — flagged as a design detail to nail down in Sprint 4, not discovered mid-Sprint-6.
+**Risks:** Chroma `where` filter syntax for multi-value ACL matching (a chunk tagged `["Finance","AllEmployees"]` matching a user in `["HR","AllEmployees"]`) needs an explicit "any overlap" query, not exact match — flagged as a design detail to nail down in Sprint 4, not discovered mid-Sprint-7 (this same "any overlap" semantics is what Sprint 6's `SearchService` already exercises via `ChromaVectorSearchService.search()`, just without a real `UserContext` behind it yet).
 
 ---
 
@@ -270,7 +272,7 @@ No migrations tool needed for hackathon scope — `Base.metadata.create_all()` o
 **Expected output:** OpenAPI schema auto-generated at `/docs`, usable to generate the TS `types.ts` by hand or via `openapi-typescript`.
 **Acceptance criteria:** every route has a Pydantic response model (no bare dicts); every mutating route requires auth.
 **Testing strategy:** `httpx.AsyncClient` + `pytest-asyncio` route tests, one happy-path + one 401/403 + one validation-error test per route.
-**Risks:** SSE + auth middleware ordering (token must be validated before the stream starts, not mid-stream) — call out explicitly in Sprint 9's task list.
+**Risks:** SSE + auth middleware ordering (token must be validated before the stream starts, not mid-stream) — call out explicitly in Sprint 10's task list.
 
 ---
 
@@ -282,7 +284,7 @@ No migrations tool needed for hackathon scope — `Base.metadata.create_all()` o
 
 Because `RetrievalService` and `SecurityFilterBuilder` only ever see `UserContext.groups: list[str]`, **no retrieval code changes when auth is swapped** — this is the actual proof-point that the provider-abstraction goal was met, not just the storage/embedding layers.
 
-**Objective:** exercise real security trimming from Sprint 8 onward, without an Entra ID tenant.
+**Objective:** exercise real security trimming from Sprint 9 onward, without an Entra ID tenant.
 **Files to create:** `domain/interfaces/identity_provider.py`, `providers/local/mock_identity_provider.py`, `providers/local/sqlite_models.py::MockUser` seed data, `core/security.py`.
 **Dependencies:** `python-jose` or `pyjwt`.
 **Expected output:** two seeded users with non-overlapping groups, both able to log in and get materially different retrieval results.
@@ -339,7 +341,7 @@ Per `docs/ARCHITECTURE.md` §4.2 steps 2–3, adapted for Chroma (which is vecto
    - runs a local BM25 keyword pass (`rank_bm25` over the same chunk corpus) as an approximation of Azure Search's keyword leg,
    - combines both rankings via **Reciprocal Rank Fusion (RRF)** to approximate "hybrid search,"
    - applies `SecurityFilterBuilder.build_filter(user.groups)` as a Chroma `where` clause **before** ranking, not as a post-filter.
-4. If the top fused score is below a locally-derived threshold constant, skip generation and return the fixed "not found in knowledge base" response (mirrors the Azure semantic-reranker threshold from `docs/ARCHITECTURE.md`, but explicitly documented as a **local proxy metric**, to be re-derived against Azure AI Search's real reranker score in Sprint 18 — these two thresholds are not numerically comparable).
+4. If the top fused score is below a locally-derived threshold constant, skip generation and return the fixed "not found in knowledge base" response (mirrors the Azure semantic-reranker threshold from `docs/ARCHITECTURE.md`, but explicitly documented as a **local proxy metric**, to be re-derived against Azure AI Search's real reranker score in Sprint 19 — these two thresholds are not numerically comparable). Sprint 6's `SearchService` already applies this same `RETRIEVAL_NO_MATCH_THRESHOLD` constant as a per-result cutoff, ahead of the fused-ranking version landing here in Sprint 7.
 
 **Objective:** best-effort local hybrid search that exercises the full retrieval contract (`RetrievalService.search(query, user) -> list[SearchResult]`) so `ChatService` never needs to know it isn't talking to Azure AI Search.
 **Files to create:** `domain/services/retrieval_service.py`, `domain/services/security_filter_builder.py`.
@@ -380,10 +382,10 @@ Unchanged from `docs/ARCHITECTURE.md` §8: ~500–800 tokens per chunk (measured
 
 Local: `ChromaVectorSearchService` using a persistent `PersistentClient` (`backend/data/chroma/`), one collection, metadata-filtered queries for ACL enforcement, combined with BM25 + RRF per §11 for the hybrid approximation. Azure: `AzureAISearchService` using native vector + BM25 + semantic reranker in one query, `SecurityFilter` translated to an OData `filter` expression. Both satisfy the identical `VectorSearchService` ABC.
 
-**Objective / Files:** `providers/local/chroma_vector_search_service.py` (Sprint 4), `providers/azure/azure_ai_search_service.py` (Sprint 18).
+**Objective / Files:** `providers/local/chroma_vector_search_service.py` (Sprint 4), `providers/azure/azure_ai_search_service.py` (Sprint 19).
 **Dependencies:** `chromadb` (local), `azure-search-documents` (azure, later).
 **Expected output:** `search()` returns ranked, ACL-filtered `SearchResult` objects regardless of backend.
-**Acceptance criteria:** contract test suite (§21 Sprint 14) passes against Chroma; re-passes against a mocked/live Azure Search instance in Sprint 18 without modification.
+**Acceptance criteria:** contract test suite (§21 Sprint 15) passes against Chroma; re-passes against a mocked/live Azure Search instance in Sprint 19 without modification.
 **Testing strategy:** contract tests parametrized over both implementations (Azure run gated behind an env flag / `pytest.mark.azure`, skipped by default).
 **Risks:** ACL "any group overlap" semantics must be identical between Chroma `where` clauses and Azure OData filters — implement `SecurityFilterBuilder` output as a small structured object (e.g. `SecurityFilter(any_of_tags=[...])`) that each provider translates, rather than a raw string, to keep the two translations honest against the same input shape.
 
@@ -405,7 +407,7 @@ System prompt enforces the grounding rule verbatim from `docs/ARCHITECTURE.md` �
 
 ## 16. Conversation History
 
-`ChatHistoryRepository` persists every turn (`SqliteChatHistoryRepository` locally, `CosmosChatHistoryRepository` on Azure). `ChatService` loads the last N turns (constant, e.g. `HISTORY_MAX_TURNS = 10`) for query rewriting and prompt context; if the running token count exceeds a budget (`HISTORY_TOKEN_BUDGET`, e.g. ~2000 tokens via `tiktoken`), older turns are trimmed first — decided as a concrete constant during Sprint 7, not deferred.
+`ChatHistoryRepository` persists every turn (`SqliteChatHistoryRepository` locally, `CosmosChatHistoryRepository` on Azure). `ChatService` loads the last N turns (constant, e.g. `HISTORY_MAX_TURNS = 10`) for query rewriting and prompt context; if the running token count exceeds a budget (`HISTORY_TOKEN_BUDGET`, e.g. ~2000 tokens via `tiktoken`), older turns are trimmed first — decided as a concrete constant during Sprint 8, not deferred.
 
 **Objective:** follow-up questions resolve correctly ("what about last year?" after a policy question) without unbounded prompt growth.
 **Files to create:** `providers/local/sqlite_chat_history_repository.py`, history-trim logic inside `chat_service.py`.
@@ -447,16 +449,16 @@ Document list with status (`uploaded/parsing/.../indexed/failed`), delete (purge
 
 ## 19. Deployment Strategy
 
-**Local phase:** `docker-compose.yml` with two services (`backend`, `frontend`), named volumes for `backend/data/chroma` and `backend/data/app.db`/uploads, `.env` files per service. One-command `docker-compose up` demo (Sprint 15).
+**Local phase:** `docker-compose.yml` with two services (`backend`, `frontend`), named volumes for `backend/data/chroma` and `backend/data/app.db`/uploads, `.env` files per service. One-command `docker-compose up` demo (Sprint 16).
 **Azure phase:** `backend` → Azure Container Apps (Dockerfile already exists from local phase, minimal changes); `frontend` → Azure Static Web Apps with its linked-API pattern pointing at Container Apps; secrets sourced from Key Vault via managed identity, not `.env`, in Azure; App Insights SDK wired into both via `APPLICATIONINSIGHTS_CONNECTION_STRING`.
 
 **Objective:** the same two Dockerfiles serve local dev and Azure prod — no separate "prod Dockerfile."
-**Files to create:** `docker-compose.yml`, `backend/Dockerfile`, `frontend/Dockerfile`, `infra/*.bicep` (Sprint 16).
+**Files to create:** `docker-compose.yml`, `backend/Dockerfile`, `frontend/Dockerfile`, `infra/*.bicep` (Sprint 17).
 **Dependencies:** Docker, Azure CLI (later).
 **Expected output:** local: full stack via one command. Azure: `az deployment group create` provisions everything; CI/CD pushes images to Container Apps and static assets to Static Web Apps.
 **Acceptance criteria:** a fresh clone + `docker-compose up` + seeded `sample_docs/` reproduces a working demo with no manual steps beyond setting an `OPENAI_API_KEY`.
-**Testing strategy:** the Sprint 15 "fresh clone" test is itself the acceptance test — run it on a clean checkout, not just the dev machine that built it.
-**Risks:** Azure Static Web Apps' linked-API model has specific routing conventions (`/api/*` reserved) that may collide with the Next.js proxy routes already named `/api/auth`, `/api/chat` — verify this explicitly in Sprint 21 before assuming the local routing scheme ports over unchanged.
+**Testing strategy:** the Sprint 16 "fresh clone" test is itself the acceptance test — run it on a clean checkout, not just the dev machine that built it.
+**Risks:** Azure Static Web Apps' linked-API model has specific routing conventions (`/api/*` reserved) that may collide with the Next.js proxy routes already named `/api/auth`, `/api/chat` — verify this explicitly in Sprint 22 before assuming the local routing scheme ports over unchanged.
 
 ---
 
@@ -466,10 +468,10 @@ Because every external dependency sits behind an interface with a `PROVIDER_*` s
 
 **Objective:** a checklist-driven, reversible cutover — local providers stay in the codebase as a fallback/offline-dev mode, not deleted.
 **Files to create:** `scripts/migrate_local_to_azure.py` (re-ingestion runner), `scripts/derive_threshold.py`.
-**Dependencies:** all Azure provider packages, live Azure resources (Sprint 16 infra).
+**Dependencies:** all Azure provider packages, live Azure resources (Sprint 17 infra).
 **Expected output:** a short runbook (added to `docs/`) any team member can follow to flip providers one at a time.
 **Acceptance criteria:** the fixed test-question set produces citation-correct answers against Azure providers, and the two governance test users (§8) still get correctly different retrieval results.
-**Testing strategy:** the Sprint 20 cutover sprint *is* the test — side-by-side local-vs-Azure answer comparison on the same question set.
+**Testing strategy:** the Sprint 21 cutover sprint *is* the test — side-by-side local-vs-Azure answer comparison on the same question set.
 **Risks:** biggest realistic risk is silent behavior drift (e.g., Azure Search's real semantic reranker scoring differently enough that the old "known answerable" questions now trip the not-found fallback) — mitigated by re-running the full fixed test-question set rather than spot-checking a few questions.
 
 ---
@@ -630,7 +632,35 @@ Done when: `GET /admin/audit-log` returns paginated entries; route test with see
 
 ---
 
-### Sprint 6 — LLM Provider + Retrieval Service + Prompt Orchestration + Citations
+### Sprint 6 — Search Service (Pure Retrieval, No Generation)
+
+Split out of the original single "Sprint 6 — LLM Provider + Retrieval Service + Prompt Orchestration + Citations" sprint (its remaining scope moved to Sprint 7, below) so the full embed → vector-search → ACL-filter → ranked-results path is provable end to end over HTTP before any LLM/prompt/citation work begins. `SearchService` intentionally does not depend on `LLMService` and does no query rewriting, prompt assembly, or generation.
+
+**Task 1 — SearchService**
+Files: `backend/app/domain/services/search_service.py`
+Done when: `search(query, top_k) -> list[SearchResult]` orchestrates `EmbeddingService.embed()` → `VectorSearchService.search()`, drops candidates below `RETRIEVAL_NO_MATCH_THRESHOLD`, and depends only on `EmbeddingService`/`VectorSearchService`/`DocumentMetadataRepository` interfaces — no `LLMService`, no prompt assembly. Because no `IdentityProvider` exists yet, the ACL filter passed to `VectorSearchService.search()` is built from every ACL tag currently present across `DocumentMetadataRepository.list()` (mirrors the already-unfiltered `GET /api/v1/documents` behavior pre-auth) rather than a real `UserContext.groups` — swapped for the real thing once auth lands (Sprint 9); unit tests cover ACL-filter construction, threshold filtering, and top_k override with hand-written fakes.
+
+**Task 2 — POST /api/v1/search route + request/response models**
+Files: `backend/app/api/v1/search.py`
+Done when: `SearchRequest {query, top_k?}` → `SearchResponse {query, results: SearchResultResponse[]}` (`chunk_id/document_id/score/text/page_number/section_heading`); a below-threshold or empty-corpus query returns `results: []`, never a fabricated result — there's no generation step for anything to hallucinate from.
+
+**Task 3 — Wire SearchService into DI**
+Files: `backend/app/api/deps.py`, `backend/app/main.py`
+Done when: `get_search_service()` builds `SearchService` from `ProviderContainer` (embedding, vector_search, doc_metadata) plus `Settings.retrieval_top_k`/`retrieval_no_match_threshold`, via the same `Depends()` pattern as `get_ingestion_service()` — `ProviderContainer` itself is untouched, since `SearchService` is an orchestration service, not a provider; `search.router` registered under `/api/v1`.
+
+**Task 4 — Search audit logging**
+Files: `backend/app/api/v1/search.py`
+Done when: every `/api/v1/search` call appends an `AuditEntry` (`action="search.query"`) with `query`, `retrieved_chunk_ids`, `latency_ms`, and `top_k` (packed into `detail`, since `AuditEntry` has no dedicated `top_k` column — same convention `documents.py` uses for extra fields).
+
+**Task 5 — Tests**
+Files: `backend/tests/unit/test_search_service.py`, `backend/tests/integration/test_search_api.py`
+Done when: unit tests cover ACL-filter construction, threshold cutoff, and top_k override against hand-written fakes; integration tests upload a real sample doc through the full local stack and assert `POST /api/v1/search` returns it, plus empty-corpus, validation, audit-log, and a real-`ChromaVectorSearchService` ACL-isolation case (a chunk indexed for a document `DocumentMetadataRepository` doesn't know about must not be searchable).
+
+---
+
+### Sprint 7 — LLM Provider + Retrieval Service + Prompt Orchestration + Citations
+
+Builds on Sprint 6's `SearchService` rather than replacing it — this sprint adds generation, hybrid ranking, and citations on top of the same retrieval contract.
 
 **Task 1 — OpenAILLMService**
 Files: `backend/app/providers/local/openai_llm_service.py`
@@ -658,7 +688,7 @@ Done when: implements the validate/strip logic from §17; unit tests include the
 
 ---
 
-### Sprint 7 — Chat Service Orchestration + Conversation History
+### Sprint 8 — Chat Service Orchestration + Conversation History
 
 **Task 1 — HISTORY_MAX_TURNS / HISTORY_TOKEN_BUDGET constants**
 Files: `backend/app/core/config.py`
@@ -682,7 +712,7 @@ Done when: passes per §16 acceptance criteria (turn 3's rewritten query correct
 
 ---
 
-### Sprint 8 — Local Identity Provider + Security Trimming Wiring
+### Sprint 9 — Local Identity Provider + Security Trimming Wiring
 
 **Task 1 — MockUser seed data + migration**
 Files: `backend/app/providers/local/sqlite_models.py` (seed script or fixture)
@@ -702,7 +732,7 @@ Done when: route works end to end; returns 404/disabled when `PROVIDER_IDENTITY=
 
 **Task 5 — Require UserContext in RetrievalService.search() signature**
 Files: `backend/app/domain/services/retrieval_service.py`
-Done when: signature has no optional/default user param — verified by a static/type-check test that a call site omitting it fails to compile/type-check (§8 risk mitigation made concrete).
+Done when: signature has no optional/default user param — verified by a static/type-check test that a call site omitting it fails to compile/type-check (§8 risk mitigation made concrete). `SearchService.search()` (Sprint 6) stays query-only/no-user, since it predates auth by design — this requirement applies to `RetrievalService`, its generation-aware successor.
 
 **Task 6 — Governance integration test**
 Files: `backend/tests/integration/test_security_trimming.py`
@@ -710,7 +740,7 @@ Done when: passes per §8 acceptance criteria — an `["HR"]`-tagged doc is retr
 
 ---
 
-### Sprint 9 — FastAPI Chat Endpoint (SSE) + Backend E2E
+### Sprint 10 — FastAPI Chat Endpoint (SSE) + Backend E2E
 
 **Task 1 — POST /api/v1/chat (SSE)**
 Files: `backend/app/api/v1/chat.py`
@@ -730,55 +760,55 @@ Done when: single test does dev-login → upload tagged doc → ask question →
 
 ---
 
-### Sprint 10 — Frontend Skeleton *(objective + tasks, detailed at sprint start)*
+### Sprint 11 — Frontend Skeleton *(objective + tasks, detailed at sprint start)*
 Objective: Next.js layout, typed API client (`lib/api-client.ts`, `lib/types.ts` mirroring backend Pydantic models), env config, base routing (`/`, `/admin`) with placeholder content.
 Task titles: scaffold `lib/api-client.ts` typed wrapper · scaffold `lib/types.ts` · base `layout.tsx` + nav · placeholder chat/admin pages · frontend `.env` wiring to backend base URL.
 
-### Sprint 11 — Frontend Auth
+### Sprint 12 — Frontend Auth
 Objective: dev-login page, session cookie handling via `/api/auth` proxy, route guarding.
 Task titles: `/api/auth/route.ts` proxy · dev-login UI (user picker) · session cookie read/write helpers · route guard middleware for `/admin` and chat.
 
-### Sprint 12 — Frontend Chat UI
+### Sprint 13 — Frontend Chat UI
 Objective: streaming chat against the real backend, citation rendering.
 Task titles: `/api/chat/route.ts` SSE proxy (verify no buffering, per §5 risk) · `MessageList`/`MessageInput` components · SSE consumption hook · `CitationFooter` component · manual test of a full streamed, cited answer in the browser.
 
-### Sprint 13 — Frontend Admin UI
+### Sprint 14 — Frontend Admin UI
 Objective: upload (tag-gated), document table, audit log table.
 Task titles: `UploadForm` with client-side tag-gating · `DocumentTable` with delete/reindex actions · `AuditLogTable` · Playwright smoke test of upload→list→reindex→delete.
 
-### Sprint 14 — Testing Hardening
+### Sprint 15 — Testing Hardening
 Objective: contract test suite parametrized over interface implementations; coverage pass across backend.
 Task titles: `tests/contract/` ABC-conformance suite (run against every local provider) · fill unit-test gaps found by coverage report · Vitest component tests for tag-gating and citation rendering · Playwright full-flow test (login → upload → chat → cited answer).
 
-### Sprint 15 — Local Dockerization (Local MVP checkpoint)
+### Sprint 16 — Local Dockerization (Local MVP checkpoint)
 Objective: one-command local demo, no Azure account needed.
 Task titles: `backend/Dockerfile` · `frontend/Dockerfile` · `docker-compose.yml` with persisted volumes · fresh-clone smoke test (§19 acceptance criteria) · short `docs/LOCAL_DEV.md` quickstart.
 
-### Sprint 16 — Azure Infra as Code
+### Sprint 17 — Azure Infra as Code
 Objective: Bicep modules for all 9 Azure services, parameterized per environment.
 Task titles: one `.bicep` module per service (OpenAI, AI Search, Doc Intelligence, Blob, Cosmos DB, Container Apps, Static Web Apps, Key Vault, App Insights) · a top-level `main.bicep` wiring them · `az deployment` dry-run validation.
 
-### Sprint 17 — Azure Providers Batch 1 (Storage, Parsing, OpenAI-Azure)
+### Sprint 18 — Azure Providers Batch 1 (Storage, Parsing, OpenAI-Azure)
 Objective: `AzureBlobStorageService`, `AzureDocumentIntelligenceService`, `AzureOpenAIEmbeddingService`, `AzureOpenAILLMService`.
 Task titles: implement each against its ABC · contract tests (mocked Azure SDK responses) · one live smoke test per service against real provisioned resources.
 
-### Sprint 18 — Azure Providers Batch 2 (AI Search)
+### Sprint 19 — Azure Providers Batch 2 (AI Search)
 Objective: `AzureAISearchService` with hybrid + semantic reranker + `SecurityFilter`→OData translation; threshold re-derivation.
 Task titles: index schema definition · `index()`/`search()`/`delete_by_document()` implementation · OData filter translation matching Chroma's "any overlap" semantics (§14 risk) · `scripts/derive_threshold.py` run against real reranker scores · contract test parity check vs. local.
 
-### Sprint 19 — Azure Providers Batch 3 (Cosmos DB, Entra ID)
+### Sprint 20 — Azure Providers Batch 3 (Cosmos DB, Entra ID)
 Objective: `Cosmos*Repository` classes, `EntraIdIdentityProvider`.
 Task titles: Cosmos container implementations for documents/chat/audit · `EntraIdIdentityProvider` JWKS validation + Graph groups fallback · governance integration test (§8) re-run against Entra tokens.
 
-### Sprint 20 — Cutover
+### Sprint 21 — Cutover
 Objective: config-flip migration, local-vs-Azure parity validation.
 Task titles: flip `PROVIDER_*` one at a time with smoke test after each · `scripts/migrate_local_to_azure.py` re-ingestion run · fixed test-question-set parity run (§20 acceptance criteria) · governance re-test with real Entra users.
 
-### Sprint 21 — Deployment & Monitoring
+### Sprint 22 — Deployment & Monitoring
 Objective: Container Apps + Static Web Apps live, App Insights dashboard.
 Task titles: CI/CD pipeline (build+push images, deploy Bicep) · Static Web Apps linked-API routing verification (§19 risk) · Key Vault-sourced secrets, no `.env` in prod · App Insights dashboard (volume/latency/error rate).
 
-### Sprint 22 — Final Hardening & Demo
+### Sprint 23 — Final Hardening & Demo
 Objective: edge cases, demo script, stretch backlog.
 Task titles: large-PDF and duplicate-upload edge case tests · unanswerable-question fallback re-verification on Azure · full demo script rehearsal (upload → ask → cited answer → follow-up → access-denied example → admin dashboard, per `docs/ARCHITECTURE.md` §7) · write up stretch-goal backlog (feedback logging, analytics dashboard, Teams/Slack bot, text-to-SQL connector) as future work, not built now.
 

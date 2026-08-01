@@ -101,8 +101,10 @@ def build_container(settings: Settings) -> ProviderContainer:
     `Unimplemented*` placeholders — they satisfy their ABCs (so the
     container is a single, always-buildable object graph per the
     "one runtime object graph" rule) but raise NotImplementedError if any
-    method is actually called. Nothing in Sprint 5 calls them: chat/search
-    endpoints land in Sprint 6, auth in Sprint 8, per the roadmap.
+    method is actually called. Sprint 6's SearchService (see
+    domain/services/search_service.py) only ever touches embedding/
+    vector_search/doc_metadata, so llm stays unimplemented until Sprint 7;
+    identity stays unimplemented until Sprint 9, per the roadmap.
     """
     storage = _build_storage(settings)
     parser = _build_parser(settings)
