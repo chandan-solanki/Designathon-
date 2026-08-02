@@ -15,6 +15,7 @@ from app.providers.local.chroma_vector_search_service import ChromaVectorSearchS
 from app.providers.local.local_filesystem_storage_service import LocalFilesystemStorageService
 from app.providers.local.local_pdf_parser_service import LocalPdfParserService
 from app.providers.local.ollama_embedding_service import OllamaEmbeddingService
+from app.providers.local.ollama_llm_service import OllamaLLMService
 from app.providers.local.openai_embedding_service import OpenAIEmbeddingService
 from app.providers.local.sqlite_audit_log_repository import SqliteAuditLogRepository
 from app.providers.local.sqlite_chat_history_repository import SqliteChatHistoryRepository
@@ -71,6 +72,20 @@ def _build_vector_search(settings: Settings) -> VectorSearchService:
     raise NotImplementedError("AzureAISearchService lands in Sprint 18.")
 
 
+def _build_llm(settings: Settings) -> LLMService:
+    if settings.provider_llm == "ollama":
+        return OllamaLLMService(
+            base_url=settings.ollama_base_url, model=settings.ollama_chat_model
+        )
+    if settings.provider_llm == "openai":
+        # OpenAILLMService is intentionally not implemented (see CLAUDE.md:
+        # this project's dev environment must run fully offline via Ollama,
+        # no OpenAI API calls). The switch is kept, per roadmap §13, so a
+        # later sprint can add it without touching ProviderContainer's shape.
+        return UnimplementedLLMService()
+    raise NotImplementedError("AzureOpenAILLMService lands in Sprint 17.")
+
+
 def _build_repositories(
     settings: Settings,
 ) -> tuple[ChatHistoryRepository, DocumentMetadataRepository, AuditLogRepository]:
@@ -95,21 +110,21 @@ def _build_repositories(
 def build_container(settings: Settings) -> ProviderContainer:
     """Builds a ProviderContainer from Settings.PROVIDER_* switches.
 
-    As of Sprint 5, every field resolves: storage/parser/embedding/
-    vector_search (Sprint 4) plus chat_history/doc_metadata/audit_log
-    (Sprint 5, SQLite-backed). llm and identity resolve to
-    `Unimplemented*` placeholders — they satisfy their ABCs (so the
-    container is a single, always-buildable object graph per the
-    "one runtime object graph" rule) but raise NotImplementedError if any
-    method is actually called. Sprint 6's SearchService (see
-    domain/services/search_service.py) only ever touches embedding/
-    vector_search/doc_metadata, so llm stays unimplemented until Sprint 7;
-    identity stays unimplemented until Sprint 9, per the roadmap.
+    As of Sprint 7, every field resolves except identity: storage/parser/
+    embedding/vector_search (Sprint 4), chat_history/doc_metadata/audit_log
+    (Sprint 5, SQLite-backed), and llm (Sprint 7 — `OllamaLLMService` when
+    `PROVIDER_LLM=ollama`; `PROVIDER_LLM=openai` still resolves to
+    `UnimplementedLLMService` since no real OpenAI LLM call is wired yet).
+    identity resolves to the `UnimplementedIdentityProvider` placeholder —
+    it satisfies its ABC (so the container stays a single, always-buildable
+    object graph per the "one runtime object graph" rule) but raises
+    NotImplementedError if called, until Sprint 9 per the roadmap.
     """
     storage = _build_storage(settings)
     parser = _build_parser(settings)
     embedding = _build_embedding(settings)
     vector_search = _build_vector_search(settings)
+    llm = _build_llm(settings)
     chat_history, doc_metadata, audit_log = _build_repositories(settings)
 
     return ProviderContainer(
@@ -117,7 +132,7 @@ def build_container(settings: Settings) -> ProviderContainer:
         parser=parser,
         embedding=embedding,
         vector_search=vector_search,
-        llm=UnimplementedLLMService(),
+        llm=llm,
         identity=UnimplementedIdentityProvider(),
         chat_history=chat_history,
         doc_metadata=doc_metadata,

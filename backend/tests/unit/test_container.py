@@ -7,6 +7,7 @@ from app.core.config import Settings
 from app.core.container import (
     ProviderContainer,
     _build_embedding,
+    _build_llm,
     _build_parser,
     _build_storage,
     _build_vector_search,
@@ -15,6 +16,7 @@ from app.core.container import (
 from app.providers.local.chroma_vector_search_service import ChromaVectorSearchService
 from app.providers.local.local_filesystem_storage_service import LocalFilesystemStorageService
 from app.providers.local.local_pdf_parser_service import LocalPdfParserService
+from app.providers.local.ollama_llm_service import OllamaLLMService
 from app.providers.local.openai_embedding_service import OpenAIEmbeddingService
 from app.providers.local.sqlite_audit_log_repository import SqliteAuditLogRepository
 from app.providers.local.sqlite_chat_history_repository import SqliteChatHistoryRepository
@@ -60,8 +62,30 @@ def test_vector_search_provider_resolves_to_chroma_when_configured(tmp_path: Pat
     assert isinstance(_build_vector_search(settings), ChromaVectorSearchService)
 
 
+def test_llm_provider_resolves_to_ollama_when_configured(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, provider_llm="ollama")
+
+    assert isinstance(_build_llm(settings), OllamaLLMService)
+
+
+def test_llm_provider_resolves_to_unimplemented_when_openai_configured(tmp_path: Path) -> None:
+    """OpenAILLMService is intentionally not implemented (see CLAUDE.md —
+    this project's dev environment must run fully offline via Ollama, no
+    OpenAI API calls); the `openai` switch is kept for a later sprint."""
+    settings = _settings(tmp_path, provider_llm="openai")
+
+    assert isinstance(_build_llm(settings), UnimplementedLLMService)
+
+
+def test_llm_provider_other_than_ollama_or_openai_raises_not_implemented(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, provider_llm="azure")
+
+    with pytest.raises(NotImplementedError, match="Azure"):
+        _build_llm(settings)
+
+
 def test_build_container_resolves_every_field(tmp_path: Path) -> None:
-    settings = _settings(tmp_path, provider_embedding="openai")
+    settings = _settings(tmp_path, provider_embedding="openai", provider_llm="ollama")
 
     container = build_container(settings)
 
@@ -69,13 +93,13 @@ def test_build_container_resolves_every_field(tmp_path: Path) -> None:
     assert isinstance(container.parser, LocalPdfParserService)
     assert isinstance(container.embedding, OpenAIEmbeddingService)
     assert isinstance(container.vector_search, ChromaVectorSearchService)
+    assert isinstance(container.llm, OllamaLLMService)
     assert isinstance(container.chat_history, SqliteChatHistoryRepository)
     assert isinstance(container.doc_metadata, SqliteDocumentMetadataRepository)
     assert isinstance(container.audit_log, SqliteAuditLogRepository)
-    # Intentionally unimplemented until Sprint 7 (llm) / Sprint 9 (identity) —
-    # present so the container is one always-buildable object graph, but
-    # calling either raises (covered by their own provider unit tests).
-    assert isinstance(container.llm, UnimplementedLLMService)
+    # Intentionally unimplemented until Sprint 9 — present so the container
+    # is one always-buildable object graph, but calling it raises (covered
+    # by UnimplementedIdentityProvider's own unit tests).
     assert isinstance(container.identity, UnimplementedIdentityProvider)
 
 

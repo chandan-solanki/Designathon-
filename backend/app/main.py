@@ -2,7 +2,7 @@ import logging
 
 from fastapi import FastAPI
 
-from app.api.v1 import admin, documents, health, search
+from app.api.v1 import admin, chat, documents, health, search
 from app.core.config import get_settings
 from app.core.container import build_container
 
@@ -36,6 +36,7 @@ def create_app() -> FastAPI:
     app.include_router(documents.router, prefix="/api/v1")
     app.include_router(admin.router, prefix="/api/v1")
     app.include_router(search.router, prefix="/api/v1")
+    app.include_router(chat.router, prefix="/api/v1")
 
     return app
 

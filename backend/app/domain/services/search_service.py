@@ -10,8 +10,9 @@ class SearchService:
     ACL/Security filtering -> ranked SearchResult objects (roadmap Sprint 6).
     Depends only on interfaces (plus the provider-agnostic
     security_filter_builder) — never a concrete provider. No LLM, no prompt
-    assembly, no generation: that's Sprint 7's RetrievalService/ChatService,
-    which builds on top of this service rather than replacing it.
+    assembly, no generation: that's Sprint 7's ChatService, which builds on
+    top of this service (via PromptBuilder + LLMService) rather than
+    replacing it.
     """
 
     def __init__(
@@ -39,6 +40,9 @@ class SearchService:
         candidates = await self._vector_search.search(
             query_embedding=query_embedding, acl_filter=acl_filter, top_k=effective_top_k
         )
+
+        print('threshold  : ' , self._no_match_threshold)
+        # print('candidates  : ' , candidates)
 
         return [result for result in candidates if result.score >= self._no_match_threshold]
 

@@ -5,8 +5,10 @@ from fastapi import Depends, HTTPException, Request
 
 from app.core.config import get_settings
 from app.core.container import ProviderContainer
+from app.domain.services.chat_service import ChatService
 from app.domain.services.chunking_service import ChunkingService
 from app.domain.services.ingestion_service import IngestionService
+from app.domain.services.prompt_builder import PromptBuilder
 from app.domain.services.search_service import SearchService
 
 
@@ -51,4 +53,26 @@ def get_search_service(
         doc_metadata=container.doc_metadata,
         default_top_k=settings.retrieval_top_k,
         no_match_threshold=settings.retrieval_no_match_threshold,
+    )
+
+
+@lru_cache
+def _prompt_builder() -> PromptBuilder:
+    """Stateless and provider-agnostic — one instance is safely shared
+    across requests, same rationale as _chunking_service() above."""
+    return PromptBuilder()
+
+
+def get_chat_service(
+    container: Annotated[ProviderContainer, Depends(get_container)],
+) -> ChatService:
+    settings = get_settings()
+    return ChatService(
+        search=get_search_service(container),
+        llm=container.llm,
+        chat_history=container.chat_history,
+        audit_log=container.audit_log,
+        prompt_builder=_prompt_builder(),
+        history_max_turns=settings.history_max_turns,
+        history_token_budget=settings.history_token_budget,
     )

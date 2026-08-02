@@ -7,6 +7,8 @@ from httpx import ASGITransport, AsyncClient
 from app.api.deps import get_container
 from app.core.container import ProviderContainer
 from app.domain.interfaces.embedding_service import EmbeddingService
+from app.domain.interfaces.llm_service import LLMService
+from app.domain.models.chat import Message
 from app.main import app
 from app.providers.local.chroma_vector_search_service import ChromaVectorSearchService
 from app.providers.local.local_filesystem_storage_service import LocalFilesystemStorageService
@@ -18,7 +20,6 @@ from app.providers.local.sqlite_document_metadata_repository import (
 )
 from app.providers.local.sqlite_models import build_engine, build_sessionmaker, create_all
 from app.providers.local.unimplemented_identity_provider import UnimplementedIdentityProvider
-from app.providers.local.unimplemented_llm_service import UnimplementedLLMService
 
 
 class FakeEmbeddingService(EmbeddingService):
@@ -31,6 +32,20 @@ class FakeEmbeddingService(EmbeddingService):
         return [[float(len(text))] for text in texts]
 
 
+class FakeLLMService(LLMService):
+    """Deterministic, network-free stand-in for chat generation (Sprint 7)
+    — same rationale as FakeEmbeddingService above, so chat API tests never
+    need a live Ollama server."""
+
+    async def complete(self, messages: list[Message]) -> str:
+        question = messages[-1].content
+        return f"Grounded answer to: {question}"
+
+    async def stream_complete(self, messages: list[Message]) -> AsyncIterator[str]:
+        raise NotImplementedError
+        yield ""  # pragma: no cover - makes this an async generator to match the ABC
+
+
 async def _build_test_container(tmp_path: Path) -> ProviderContainer:
     engine = build_engine(str(tmp_path / "app.db"))
     await create_all(engine)
@@ -40,7 +55,7 @@ async def _build_test_container(tmp_path: Path) -> ProviderContainer:
         parser=LocalPdfParserService(),
         embedding=FakeEmbeddingService(),
         vector_search=ChromaVectorSearchService(persist_dir=tmp_path / "chroma"),
-        llm=UnimplementedLLMService(),
+        llm=FakeLLMService(),
         identity=UnimplementedIdentityProvider(),
         chat_history=SqliteChatHistoryRepository(sessionmaker),
         doc_metadata=SqliteDocumentMetadataRepository(sessionmaker),

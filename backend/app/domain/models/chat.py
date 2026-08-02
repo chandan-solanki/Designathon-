@@ -36,10 +36,19 @@ class ChatMessage(BaseModel):
     created_at: datetime
 
 
+class ChatAnswer(BaseModel):
+    """Return shape of ChatService.handle_message() (Sprint 7) — the API
+    layer maps this directly onto the POST /api/v1/chat response schema."""
+
+    answer: str
+    citations: list[Citation] = Field(default_factory=list)
+    session_id: str
+
+
 class AuditEntry(BaseModel):
     """A generic audit record. `action` names the event (e.g.
     "document.upload", "document.delete", "document.reindex" — Sprint 5;
-    "search.query" — Sprint 6; "chat.query" — Sprint 10+). The chat/search
+    "search.query" — Sprint 6; "chat.query" — Sprint 7). The chat/search
     query fields below are only populated for those actions; `resource_id`/
     `detail` cover everything else (see roadmap §6, extended in Sprint 5 since the
     original schema was chat-query-shaped only)."""

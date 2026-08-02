@@ -60,6 +60,7 @@ async def _get_document_or_404(container: ProviderContainer, document_id: str) -
 
 
 @router.post("/upload", response_model=UploadResponse, status_code=201)
+
 async def upload_document(
     file: Annotated[UploadFile, File()],
     acl_tags: Annotated[list[str], Form()],
