@@ -50,7 +50,6 @@ def get_search_service(
     return SearchService(
         embedding=container.embedding,
         vector_search=container.vector_search,
-        doc_metadata=container.doc_metadata,
         default_top_k=settings.retrieval_top_k,
         no_match_threshold=settings.retrieval_no_match_threshold,
     )

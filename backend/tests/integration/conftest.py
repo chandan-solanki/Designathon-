@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 
 import pytest
@@ -13,13 +13,23 @@ from app.main import app
 from app.providers.local.chroma_vector_search_service import ChromaVectorSearchService
 from app.providers.local.local_filesystem_storage_service import LocalFilesystemStorageService
 from app.providers.local.local_pdf_parser_service import LocalPdfParserService
+from app.providers.local.mock_identity_provider import MockIdentityProvider
 from app.providers.local.sqlite_audit_log_repository import SqliteAuditLogRepository
 from app.providers.local.sqlite_chat_history_repository import SqliteChatHistoryRepository
 from app.providers.local.sqlite_document_metadata_repository import (
     SqliteDocumentMetadataRepository,
 )
 from app.providers.local.sqlite_models import build_engine, build_sessionmaker, create_all
-from app.providers.local.unimplemented_identity_provider import UnimplementedIdentityProvider
+
+TEST_JWT_SECRET = "test-secret"
+
+# The broadest-access seeded mock user (roadmap Sprint 9 §2) — used as the
+# default identity for `async_client` so every pre-Sprint-9 test (uploads
+# tagged Finance/HR/AllEmployees, chat, search, admin) keeps working
+# unchanged now that every route requires authentication. Tests that care
+# about ACL trimming across *different* users use `login_headers` below to
+# override this per-request.
+_DEFAULT_TEST_USER = "admin@example.com"
 
 
 class FakeEmbeddingService(EmbeddingService):
@@ -79,7 +89,7 @@ async def _build_test_container(tmp_path: Path) -> ProviderContainer:
         embedding=FakeEmbeddingService(),
         vector_search=ChromaVectorSearchService(persist_dir=tmp_path / "chroma"),
         llm=FakeLLMService(),
-        identity=UnimplementedIdentityProvider(),
+        identity=MockIdentityProvider(jwt_secret=TEST_JWT_SECRET),
         chat_history=SqliteChatHistoryRepository(sessionmaker),
         doc_metadata=SqliteDocumentMetadataRepository(sessionmaker),
         audit_log=SqliteAuditLogRepository(sessionmaker),
@@ -95,15 +105,41 @@ async def test_container(tmp_path: Path) -> ProviderContainer:
 
 
 @pytest.fixture
-async def async_client(test_container: ProviderContainer) -> AsyncIterator[AsyncClient]:
+def login_headers(
+    test_container: ProviderContainer,
+) -> Callable[[str], Awaitable[dict[str, str]]]:
+    """Factory fixture: `await login_headers("hr@example.com")` returns
+    `{"Authorization": "Bearer <token>"}` for that seeded mock user (roadmap
+    Sprint 9 §2), for tests that need to act as a specific user rather than
+    the `async_client` default. Pass the result as `headers=` on an
+    `async_client` call — httpx overrides the client's default header with
+    a per-request one of the same name."""
+
+    async def _login(email: str) -> dict[str, str]:
+        token = await test_container.identity.dev_login(email)
+        return {"Authorization": f"Bearer {token}"}
+
+    return _login
+
+
+@pytest.fixture
+async def async_client(
+    test_container: ProviderContainer,
+    login_headers: Callable[[str], Awaitable[dict[str, str]]],
+) -> AsyncIterator[AsyncClient]:
     """Exercises the real app.main.app routing/DI graph, with get_container
     overridden to the isolated `test_container` fixture instead of the real
     .env-configured singleton (which points at backend/data/ and would
-    otherwise be polluted by every test run)."""
+    otherwise be polluted by every test run). Every route requires
+    authentication as of Sprint 9, so this client is pre-authenticated as
+    `_DEFAULT_TEST_USER` (full ACL access) — tests exercising unauthenticated
+    or ACL-restricted access override/remove the Authorization header
+    explicitly (see test_auth_api.py, test_security_trimming.py)."""
     app.dependency_overrides[get_container] = lambda: test_container
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
+        client.headers.update(await login_headers(_DEFAULT_TEST_USER))
         yield client
 
     app.dependency_overrides.pop(get_container, None)

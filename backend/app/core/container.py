@@ -14,6 +14,7 @@ from app.providers.local import sqlite_models
 from app.providers.local.chroma_vector_search_service import ChromaVectorSearchService
 from app.providers.local.local_filesystem_storage_service import LocalFilesystemStorageService
 from app.providers.local.local_pdf_parser_service import LocalPdfParserService
+from app.providers.local.mock_identity_provider import MockIdentityProvider
 from app.providers.local.ollama_embedding_service import OllamaEmbeddingService
 from app.providers.local.ollama_llm_service import OllamaLLMService
 from app.providers.local.openai_embedding_service import OpenAIEmbeddingService
@@ -22,7 +23,6 @@ from app.providers.local.sqlite_chat_history_repository import SqliteChatHistory
 from app.providers.local.sqlite_document_metadata_repository import (
     SqliteDocumentMetadataRepository,
 )
-from app.providers.local.unimplemented_identity_provider import UnimplementedIdentityProvider
 from app.providers.local.unimplemented_llm_service import UnimplementedLLMService
 
 
@@ -86,6 +86,12 @@ def _build_llm(settings: Settings) -> LLMService:
     raise NotImplementedError("AzureOpenAILLMService lands in Sprint 17.")
 
 
+def _build_identity(settings: Settings) -> IdentityProvider:
+    if settings.provider_identity == "mock":
+        return MockIdentityProvider(jwt_secret=settings.dev_jwt_secret)
+    raise NotImplementedError("EntraIdIdentityProvider lands in Sprint 20.")
+
+
 def _build_repositories(
     settings: Settings,
 ) -> tuple[ChatHistoryRepository, DocumentMetadataRepository, AuditLogRepository]:
@@ -110,21 +116,21 @@ def _build_repositories(
 def build_container(settings: Settings) -> ProviderContainer:
     """Builds a ProviderContainer from Settings.PROVIDER_* switches.
 
-    As of Sprint 7, every field resolves except identity: storage/parser/
-    embedding/vector_search (Sprint 4), chat_history/doc_metadata/audit_log
-    (Sprint 5, SQLite-backed), and llm (Sprint 7 — `OllamaLLMService` when
+    As of Sprint 9, every field resolves: storage/parser/embedding/
+    vector_search (Sprint 4), chat_history/doc_metadata/audit_log (Sprint 5,
+    SQLite-backed), llm (Sprint 7 — `OllamaLLMService` when
     `PROVIDER_LLM=ollama`; `PROVIDER_LLM=openai` still resolves to
-    `UnimplementedLLMService` since no real OpenAI LLM call is wired yet).
-    identity resolves to the `UnimplementedIdentityProvider` placeholder —
-    it satisfies its ABC (so the container stays a single, always-buildable
-    object graph per the "one runtime object graph" rule) but raises
-    NotImplementedError if called, until Sprint 9 per the roadmap.
+    `UnimplementedLLMService` since no real OpenAI LLM call is wired yet),
+    and identity (Sprint 9 — `MockIdentityProvider` when
+    `PROVIDER_IDENTITY=mock`; `PROVIDER_IDENTITY=entra` raises
+    NotImplementedError until Sprint 20).
     """
     storage = _build_storage(settings)
     parser = _build_parser(settings)
     embedding = _build_embedding(settings)
     vector_search = _build_vector_search(settings)
     llm = _build_llm(settings)
+    identity = _build_identity(settings)
     chat_history, doc_metadata, audit_log = _build_repositories(settings)
 
     return ProviderContainer(
@@ -133,7 +139,7 @@ def build_container(settings: Settings) -> ProviderContainer:
         embedding=embedding,
         vector_search=vector_search,
         llm=llm,
-        identity=UnimplementedIdentityProvider(),
+        identity=identity,
         chat_history=chat_history,
         doc_metadata=doc_metadata,
         audit_log=audit_log,

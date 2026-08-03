@@ -7,6 +7,7 @@ from app.core.config import Settings
 from app.core.container import (
     ProviderContainer,
     _build_embedding,
+    _build_identity,
     _build_llm,
     _build_parser,
     _build_storage,
@@ -16,6 +17,7 @@ from app.core.container import (
 from app.providers.local.chroma_vector_search_service import ChromaVectorSearchService
 from app.providers.local.local_filesystem_storage_service import LocalFilesystemStorageService
 from app.providers.local.local_pdf_parser_service import LocalPdfParserService
+from app.providers.local.mock_identity_provider import MockIdentityProvider
 from app.providers.local.ollama_llm_service import OllamaLLMService
 from app.providers.local.openai_embedding_service import OpenAIEmbeddingService
 from app.providers.local.sqlite_audit_log_repository import SqliteAuditLogRepository
@@ -23,7 +25,6 @@ from app.providers.local.sqlite_chat_history_repository import SqliteChatHistory
 from app.providers.local.sqlite_document_metadata_repository import (
     SqliteDocumentMetadataRepository,
 )
-from app.providers.local.unimplemented_identity_provider import UnimplementedIdentityProvider
 from app.providers.local.unimplemented_llm_service import UnimplementedLLMService
 
 
@@ -33,6 +34,7 @@ def _settings(tmp_path: Path, **overrides: object) -> Settings:
         "local_chroma_dir": str(tmp_path / "chroma"),
         "sqlite_db_path": str(tmp_path / "app.db"),
         "openai_api_key": "test-key",
+        "dev_jwt_secret": "test-secret",
     }
     defaults.update(overrides)
     return Settings(**defaults)  # type: ignore[arg-type]
@@ -84,6 +86,19 @@ def test_llm_provider_other_than_ollama_or_openai_raises_not_implemented(tmp_pat
         _build_llm(settings)
 
 
+def test_identity_provider_resolves_to_mock_when_configured(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, provider_identity="mock")
+
+    assert isinstance(_build_identity(settings), MockIdentityProvider)
+
+
+def test_identity_provider_other_than_mock_raises_not_implemented(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, provider_identity="entra")
+
+    with pytest.raises(NotImplementedError, match="Entra"):
+        _build_identity(settings)
+
+
 def test_build_container_resolves_every_field(tmp_path: Path) -> None:
     settings = _settings(tmp_path, provider_embedding="openai", provider_llm="ollama")
 
@@ -97,10 +112,7 @@ def test_build_container_resolves_every_field(tmp_path: Path) -> None:
     assert isinstance(container.chat_history, SqliteChatHistoryRepository)
     assert isinstance(container.doc_metadata, SqliteDocumentMetadataRepository)
     assert isinstance(container.audit_log, SqliteAuditLogRepository)
-    # Intentionally unimplemented until Sprint 9 — present so the container
-    # is one always-buildable object graph, but calling it raises (covered
-    # by UnimplementedIdentityProvider's own unit tests).
-    assert isinstance(container.identity, UnimplementedIdentityProvider)
+    assert isinstance(container.identity, MockIdentityProvider)
 
 
 def test_build_container_creates_sqlite_db_file(tmp_path: Path) -> None:

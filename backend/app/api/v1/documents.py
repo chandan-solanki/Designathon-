@@ -7,15 +7,13 @@ from pydantic import BaseModel
 
 from app.api.deps import get_container, get_ingestion_service
 from app.core.container import ProviderContainer
+from app.core.security import get_current_user
 from app.domain.models.chat import AuditEntry
 from app.domain.models.document import Document, DocumentStatus
+from app.domain.models.user import UserContext
 from app.domain.services.ingestion_service import IngestionService
 
 router = APIRouter(prefix="/documents", tags=["documents"])
-
-# Sprint 5 has no identity provider wired (Sprint 8) — every request acts as
-# this single local-dev user until auth lands.
-_LOCAL_DEV_USER_ID = "local-dev-user"
 
 
 class DocumentSummary(BaseModel):
@@ -38,12 +36,12 @@ class ReindexResponse(BaseModel):
 
 
 async def _log_action(
-    container: ProviderContainer, *, action: str, resource_id: str, detail: str
+    container: ProviderContainer, *, user_id: str, action: str, resource_id: str, detail: str
 ) -> None:
     await container.audit_log.append(
         AuditEntry(
             id=str(uuid4()),
-            user_id=_LOCAL_DEV_USER_ID,
+            user_id=user_id,
             action=action,
             timestamp=datetime.now(UTC),
             resource_id=resource_id,
@@ -60,12 +58,12 @@ async def _get_document_or_404(container: ProviderContainer, document_id: str) -
 
 
 @router.post("/upload", response_model=UploadResponse, status_code=201)
-
 async def upload_document(
     file: Annotated[UploadFile, File()],
     acl_tags: Annotated[list[str], Form()],
     ingestion_service: Annotated[IngestionService, Depends(get_ingestion_service)],
     container: Annotated[ProviderContainer, Depends(get_container)],
+    current_user: Annotated[UserContext, Depends(get_current_user)],
 ) -> UploadResponse:
     """Upload -> StorageService -> DocumentMetadataRepository ->
     IngestionService -> Parser -> Chunker -> Embedding -> Vector Search
@@ -84,11 +82,12 @@ async def upload_document(
         content_type=file.content_type or "application/octet-stream",
         content=content,
         acl_tags=cleaned_tags,
-        uploaded_by=_LOCAL_DEV_USER_ID,
+        uploaded_by=current_user.user_id,
     )
 
     await _log_action(
         container,
+        user_id=current_user.user_id,
         action="document.upload",
         resource_id=document.id,
         detail=f"filename={document.filename} status={document.status.value}",
@@ -102,6 +101,7 @@ async def upload_document(
 @router.get("", response_model=list[DocumentSummary])
 async def list_documents(
     container: Annotated[ProviderContainer, Depends(get_container)],
+    current_user: Annotated[UserContext, Depends(get_current_user)],
 ) -> list[DocumentSummary]:
     documents = await container.doc_metadata.list()
     return [
@@ -117,14 +117,18 @@ async def list_documents(
 
 @router.get("/{document_id}", response_model=Document)
 async def get_document(
-    document_id: str, container: Annotated[ProviderContainer, Depends(get_container)]
+    document_id: str,
+    container: Annotated[ProviderContainer, Depends(get_container)],
+    current_user: Annotated[UserContext, Depends(get_current_user)],
 ) -> Document:
     return await _get_document_or_404(container, document_id)
 
 
 @router.delete("/{document_id}", status_code=204)
 async def delete_document(
-    document_id: str, container: Annotated[ProviderContainer, Depends(get_container)]
+    document_id: str,
+    container: Annotated[ProviderContainer, Depends(get_container)],
+    current_user: Annotated[UserContext, Depends(get_current_user)],
 ) -> None:
     """Removes SQLite metadata, Chroma vectors, and the stored file (see
     roadmap §18)."""
@@ -136,6 +140,7 @@ async def delete_document(
 
     await _log_action(
         container,
+        user_id=current_user.user_id,
         action="document.delete",
         resource_id=document_id,
         detail=f"filename={document.filename}",
@@ -147,6 +152,7 @@ async def reindex_document(
     document_id: str,
     ingestion_service: Annotated[IngestionService, Depends(get_ingestion_service)],
     container: Annotated[ProviderContainer, Depends(get_container)],
+    current_user: Annotated[UserContext, Depends(get_current_user)],
 ) -> ReindexResponse:
     """Read file -> Parse -> Chunk -> Embedding -> Replace vectors -> Update
     metadata, re-run from the already-stored file (see roadmap §18)."""
@@ -155,6 +161,7 @@ async def reindex_document(
 
     await _log_action(
         container,
+        user_id=current_user.user_id,
         action="document.reindex",
         resource_id=document.id,
         detail=f"filename={document.filename} status={document.status.value}",

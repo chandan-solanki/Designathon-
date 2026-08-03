@@ -58,19 +58,21 @@ class ChatService:
         self._history_token_budget = history_token_budget
         self._encoding = tiktoken.get_encoding(_ENCODING_NAME)
 
-    async def handle_message(self, *, session_id: str, user_id: str, message: str) -> ChatAnswer:
+    async def handle_message(
+        self, *, session_id: str, user_id: str, groups: list[str], message: str
+    ) -> ChatAnswer:
         started = time.monotonic()
 
         history = await self._load_trimmed_history(session_id)
-        print('history : '  , len(history))
+        print('history ' , len(history))
         rewritten_query = (
             await self._rewrite_query(history=history, latest_message=message)
             if history
             else message
         )
+        print('rewritten_query ' , rewritten_query)
 
-        print("rewritten " , rewritten_query)
-        chunks = await self._search.search(rewritten_query)
+        chunks = await self._search.search(rewritten_query, groups=groups)
 
         if not chunks:
             # No-match: per roadmap §11/Sprint 7 §8, the LLM is never called

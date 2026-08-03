@@ -14,7 +14,6 @@ from app.domain.models.search_result import SearchResult, SecurityFilter
 from app.domain.services.chat_service import ChatService
 from app.domain.services.prompt_builder import NO_ANSWER_RESPONSE, PromptBuilder
 from app.domain.services.search_service import SearchService
-from tests.support.fake_document_metadata_repository import FakeDocumentMetadataRepository
 
 _encoding = tiktoken.get_encoding("cl100k_base")
 
@@ -124,7 +123,6 @@ def _search_service(results: list[SearchResult], embedding: FakeEmbeddingService
     return SearchService(
         embedding=embedding,
         vector_search=FakeVectorSearchService(results),
-        doc_metadata=FakeDocumentMetadataRepository(),
         default_top_k=5,
         no_match_threshold=0.35,
     )
@@ -179,7 +177,10 @@ async def test_handle_message_returns_grounded_answer_and_citations() -> None:
     service, llm, _, _, _ = _service(results=[_result("c1")])
 
     result = await service.handle_message(
-        session_id="session-1", user_id="alice", message="what is the remote work policy?"
+        session_id="session-1",
+        user_id="alice",
+        groups=["AllEmployees"],
+        message="what is the remote work policy?",
     )
 
     assert result.answer == llm.answer
@@ -191,7 +192,9 @@ async def test_handle_message_returns_grounded_answer_and_citations() -> None:
 async def test_handle_message_calls_llm_with_a_prompt_built_from_retrieved_chunks() -> None:
     service, llm, _, _, _ = _service(results=[_result("c1")])
 
-    await service.handle_message(session_id="s1", user_id="alice", message="what is the policy?")
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="what is the policy?"
+    )
 
     [sent_messages] = llm.calls
     assert sent_messages[0].role == MessageRole.SYSTEM
@@ -202,7 +205,9 @@ async def test_handle_message_calls_llm_with_a_prompt_built_from_retrieved_chunk
 async def test_handle_message_skips_llm_and_returns_fallback_when_no_chunks_retrieved() -> None:
     service, llm, _, _, _ = _service(results=[])
 
-    result = await service.handle_message(session_id="s1", user_id="alice", message="anything?")
+    result = await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="anything?"
+    )
 
     assert result.answer == NO_ANSWER_RESPONSE
     assert result.citations == []
@@ -212,7 +217,9 @@ async def test_handle_message_skips_llm_and_returns_fallback_when_no_chunks_retr
 async def test_handle_message_persists_user_and_assistant_turns() -> None:
     service, llm, chat_history, _, _ = _service(results=[_result("c1")])
 
-    await service.handle_message(session_id="s1", user_id="alice", message="what is the policy?")
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="what is the policy?"
+    )
 
     assert len(chat_history.saved) == 2
     user_turn, assistant_turn = chat_history.saved
@@ -227,7 +234,9 @@ async def test_handle_message_persists_user_and_assistant_turns() -> None:
 async def test_handle_message_persists_history_even_on_no_match() -> None:
     service, _, chat_history, _, _ = _service(results=[])
 
-    await service.handle_message(session_id="s1", user_id="alice", message="anything?")
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="anything?"
+    )
 
     assert len(chat_history.saved) == 2
     assert chat_history.saved[1].content == NO_ANSWER_RESPONSE
@@ -238,7 +247,10 @@ async def test_handle_message_records_audit_log_entry() -> None:
     service, llm, _, audit_log, _ = _service(results=[_result("c1")])
 
     result = await service.handle_message(
-        session_id="session-42", user_id="alice", message="what is the policy?"
+        session_id="session-42",
+        user_id="alice",
+        groups=["AllEmployees"],
+        message="what is the policy?",
     )
 
     [entry] = audit_log.entries
@@ -256,7 +268,9 @@ async def test_handle_message_records_audit_log_entry() -> None:
 async def test_handle_message_audit_log_rewritten_query_equals_original_when_no_history() -> None:
     service, _, _, audit_log, _ = _service(results=[_result("c1")])
 
-    await service.handle_message(session_id="s1", user_id="alice", message="what is the policy?")
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="what is the policy?"
+    )
 
     [entry] = audit_log.entries
     assert entry.query == "what is the policy?"
@@ -266,7 +280,9 @@ async def test_handle_message_audit_log_rewritten_query_equals_original_when_no_
 async def test_handle_message_records_audit_log_entry_on_no_match() -> None:
     service, _, _, audit_log, _ = _service(results=[])
 
-    await service.handle_message(session_id="s1", user_id="alice", message="anything?")
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="anything?"
+    )
 
     [entry] = audit_log.entries
     assert entry.retrieved_chunk_ids == []
@@ -294,7 +310,9 @@ async def test_handle_message_includes_prior_turns_from_chat_history() -> None:
         results=[_result("c1")], chat_history=FakeChatHistoryRepository(seed=seed)
     )
 
-    await service.handle_message(session_id="s1", user_id="alice", message="what about sick days?")
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="what about sick days?"
+    )
 
     answer_prompt = llm.calls[-1]
     history_contents = [m.content for m in answer_prompt]
@@ -316,7 +334,9 @@ async def test_handle_message_only_loads_history_for_the_given_session() -> None
         results=[_result("c1")], chat_history=FakeChatHistoryRepository(seed=seed)
     )
 
-    await service.handle_message(session_id="s1", user_id="alice", message="a question")
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="a question"
+    )
 
     # No history for *this* session -> no rewrite attempted -> exactly one
     # LLM call (answer generation only).
@@ -339,7 +359,9 @@ async def test_handle_message_respects_history_max_turns() -> None:
         history_token_budget=100_000,
     )
 
-    await service.handle_message(session_id="s1", user_id="alice", message="latest question")
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="latest question"
+    )
 
     answer_prompt = llm.calls[-1]
     history_contents = [m.content for m in answer_prompt if m.content.startswith("turn number")]
@@ -367,7 +389,9 @@ async def test_handle_message_trims_oldest_history_first_at_token_budget_boundar
         history_token_budget=recent_tokens,
     )
 
-    await service.handle_message(session_id="s1", user_id="alice", message="follow-up")
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="follow-up"
+    )
 
     answer_prompt = llm.calls[-1]
     history_contents = [m.content for m in answer_prompt if m.content in {older, recent}]
@@ -387,7 +411,9 @@ async def test_handle_message_with_zero_token_budget_drops_all_history() -> None
         history_token_budget=0,
     )
 
-    await service.handle_message(session_id="s1", user_id="alice", message="question")
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="question"
+    )
 
     # Trimming drops the only seeded turn -> post-trim history is empty ->
     # no rewrite attempted -> exactly one LLM call (answer generation only).
@@ -420,7 +446,10 @@ async def test_handle_message_with_no_history_does_not_rewrite_and_searches_with
     service, llm, _, _, embedding = _service(results=[_result("c1")])
 
     await service.handle_message(
-        session_id="s1", user_id="alice", message="what is the remote work policy?"
+        session_id="s1",
+        user_id="alice",
+        groups=["AllEmployees"],
+        message="what is the remote work policy?",
     )
 
     # Exactly one LLM call (answer generation) — no rewrite call made.
@@ -435,7 +464,9 @@ async def test_handle_message_with_prior_history_rewrites_query_before_search() 
         results=[_result("c1")], chat_history=FakeChatHistoryRepository(seed=seed)
     )
 
-    await service.handle_message(session_id="s1", user_id="alice", message="What about managers?")
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="What about managers?"
+    )
 
     # Two LLM calls: rewrite, then answer generation.
     assert len(llm.calls) == 2
@@ -452,7 +483,9 @@ async def test_handle_message_rewrite_prompt_includes_history_and_latest_message
         results=[_result("c1")], chat_history=FakeChatHistoryRepository(seed=seed)
     )
 
-    await service.handle_message(session_id="s1", user_id="alice", message="What about managers?")
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="What about managers?"
+    )
 
     rewrite_prompt = llm.calls[0]
     contents = [m.content for m in rewrite_prompt]
@@ -467,7 +500,9 @@ async def test_handle_message_persists_original_message_not_rewritten_query() ->
         results=[_result("c1")], chat_history=FakeChatHistoryRepository(seed=seed)
     )
 
-    await service.handle_message(session_id="s1", user_id="alice", message="What about managers?")
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="What about managers?"
+    )
 
     new_turns = chat_history.saved[len(seed) :]
     user_turn, _assistant_turn = new_turns
@@ -481,7 +516,9 @@ async def test_handle_message_final_answer_prompt_uses_original_question_not_rew
         results=[_result("c1")], chat_history=FakeChatHistoryRepository(seed=seed)
     )
 
-    await service.handle_message(session_id="s1", user_id="alice", message="What about managers?")
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="What about managers?"
+    )
 
     answer_prompt = llm.calls[-1]
     assert answer_prompt[-1] == Message(role=MessageRole.USER, content="What about managers?")
@@ -493,7 +530,9 @@ async def test_handle_message_records_rewritten_query_in_audit_log() -> None:
         results=[_result("c1")], chat_history=FakeChatHistoryRepository(seed=seed)
     )
 
-    await service.handle_message(session_id="s1", user_id="alice", message="What about managers?")
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="What about managers?"
+    )
 
     [entry] = audit_log.entries
     assert entry.query == "What about managers?"
@@ -508,7 +547,7 @@ async def test_handle_message_falls_back_to_original_query_when_rewrite_raises()
     )
 
     result = await service.handle_message(
-        session_id="s1", user_id="alice", message="What about managers?"
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="What about managers?"
     )
 
     # Retrieval still ran, using the original message as a graceful fallback.
@@ -525,7 +564,9 @@ async def test_handle_message_falls_back_to_original_query_when_rewrite_returns_
         results=[_result("c1")], llm=llm, chat_history=FakeChatHistoryRepository(seed=seed)
     )
 
-    await service.handle_message(session_id="s1", user_id="alice", message="What about managers?")
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="What about managers?"
+    )
 
     assert embedding.calls[-1] == ["What about managers?"]
     [entry] = audit_log.entries
@@ -541,7 +582,7 @@ async def test_handle_message_no_retrieval_regression_when_rewrite_is_used() -> 
     )
 
     result = await service.handle_message(
-        session_id="s1", user_id="alice", message="What about managers?"
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="What about managers?"
     )
 
     assert result.answer == llm.answer

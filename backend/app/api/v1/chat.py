@@ -5,15 +5,12 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import get_chat_service
+from app.core.security import get_current_user
 from app.domain.models.citation import Citation
+from app.domain.models.user import UserContext
 from app.domain.services.chat_service import ChatService
 
 router = APIRouter(prefix="/chat", tags=["chat"])
-
-# Sprint 7 has no identity provider wired (Sprint 9) — every request acts as
-# this single local-dev user until auth lands, same convention as
-# documents.py/search.py.
-_LOCAL_DEV_USER_ID = "local-dev-user"
 
 
 class ChatRequest(BaseModel):
@@ -65,16 +62,22 @@ class ChatResponse(BaseModel):
 async def chat(
     request: ChatRequest,
     chat_service: Annotated[ChatService, Depends(get_chat_service)],
+    current_user: Annotated[UserContext, Depends(get_current_user)],
 ) -> ChatResponse:
     """Question -> SearchService -> PromptBuilder -> LLMService -> grounded
     answer + citations (see Sprint 7 roadmap). Conversation-history
     persistence and audit logging happen inside ChatService. `session_id`
     is optional on the first message of a conversation — a fresh one is
     minted here and returned in the response for the caller to reuse on
-    follow-ups."""
+    follow-ups. `current_user` (roadmap Sprint 9) supplies both the audit
+    log's user_id and the groups ChatService forwards to SearchService for
+    ACL trimming — ChatService itself never validates the token."""
     session_id = request.session_id or str(uuid4())
     result = await chat_service.handle_message(
-        session_id=session_id, user_id=_LOCAL_DEV_USER_ID, message=request.message
+        session_id=session_id,
+        user_id=current_user.user_id,
+        groups=current_user.groups,
+        message=request.message,
     )
     return ChatResponse(
         answer=result.answer,

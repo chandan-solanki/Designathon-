@@ -1,12 +1,8 @@
-from datetime import UTC, datetime
-
 from app.domain.interfaces.embedding_service import EmbeddingService
 from app.domain.interfaces.vector_search_service import VectorSearchService
 from app.domain.models.chunk import EmbeddedChunk
-from app.domain.models.document import Document, DocumentStatus
 from app.domain.models.search_result import SearchResult, SecurityFilter
 from app.domain.services.search_service import SearchService
-from tests.support.fake_document_metadata_repository import FakeDocumentMetadataRepository
 
 
 class FakeEmbeddingService(EmbeddingService):
@@ -48,150 +44,81 @@ def _result(chunk_id: str, score: float) -> SearchResult:
     )
 
 
-def _document(document_id: str, acl_tags: list[str]) -> Document:
-    now = datetime.now(UTC)
-    return Document(
-        id=document_id,
-        filename=f"{document_id}.pdf",
-        content_type="application/pdf",
-        storage_uri=f"fake://{document_id}",
-        acl_tags=acl_tags,
-        status=DocumentStatus.INDEXED,
-        uploaded_by="alice",
-        uploaded_at=now,
-        updated_at=now,
+def _service(
+    results: list[SearchResult], embedding: FakeEmbeddingService | None = None
+) -> tuple[SearchService, FakeVectorSearchService]:
+    vector_search = FakeVectorSearchService(results)
+    service = SearchService(
+        embedding=embedding or FakeEmbeddingService(),
+        vector_search=vector_search,
+        default_top_k=5,
+        no_match_threshold=0.35,
     )
-
-
-async def _doc_metadata(*documents: Document) -> FakeDocumentMetadataRepository:
-    repo = FakeDocumentMetadataRepository()
-    for document in documents:
-        await repo.save(document)
-    return repo
+    return service, vector_search
 
 
 async def test_search_embeds_query_and_returns_ranked_results() -> None:
     embedding = FakeEmbeddingService()
-    vector_search = FakeVectorSearchService([_result("c1", 0.9), _result("c2", 0.8)])
-    doc_metadata = await _doc_metadata(_document("doc-c1", ["AllEmployees"]))
-    service = SearchService(
-        embedding=embedding,
-        vector_search=vector_search,
-        doc_metadata=doc_metadata,
-        default_top_k=5,
-        no_match_threshold=0.35,
-    )
+    service, _ = _service([_result("c1", 0.9), _result("c2", 0.8)], embedding=embedding)
 
-    results = await service.search("what is the remote work policy?")
+    results = await service.search("what is the remote work policy?", groups=["AllEmployees"])
 
     assert [r.chunk_id for r in results] == ["c1", "c2"]
     assert embedding.calls == [["what is the remote work policy?"]]
 
 
 async def test_search_uses_default_top_k_when_not_overridden() -> None:
-    vector_search = FakeVectorSearchService([])
-    service = SearchService(
-        embedding=FakeEmbeddingService(),
-        vector_search=vector_search,
-        doc_metadata=await _doc_metadata(),
-        default_top_k=7,
-        no_match_threshold=0.35,
-    )
+    service, vector_search = _service([])
 
-    await service.search("query")
+    await service.search("query", groups=["AllEmployees"])
 
-    assert vector_search.calls[0][2] == 7
+    assert vector_search.calls[0][2] == 5
 
 
 async def test_search_top_k_override_takes_precedence_over_default() -> None:
-    vector_search = FakeVectorSearchService([])
-    service = SearchService(
-        embedding=FakeEmbeddingService(),
-        vector_search=vector_search,
-        doc_metadata=await _doc_metadata(),
-        default_top_k=5,
-        no_match_threshold=0.35,
-    )
+    service, vector_search = _service([])
 
-    await service.search("query", top_k=2)
+    await service.search("query", groups=["AllEmployees"], top_k=2)
 
     assert vector_search.calls[0][2] == 2
 
 
 async def test_search_filters_results_below_threshold() -> None:
-    vector_search = FakeVectorSearchService([_result("above", 0.5), _result("below", 0.2)])
-    service = SearchService(
-        embedding=FakeEmbeddingService(),
-        vector_search=vector_search,
-        doc_metadata=await _doc_metadata(),
-        default_top_k=5,
-        no_match_threshold=0.35,
-    )
+    service, _ = _service([_result("above", 0.5), _result("below", 0.2)])
 
-    results = await service.search("query")
+    results = await service.search("query", groups=["AllEmployees"])
 
     assert [r.chunk_id for r in results] == ["above"]
 
 
 async def test_search_returns_empty_when_all_results_below_threshold() -> None:
-    vector_search = FakeVectorSearchService([_result("weak", 0.1)])
-    service = SearchService(
-        embedding=FakeEmbeddingService(),
-        vector_search=vector_search,
-        doc_metadata=await _doc_metadata(),
-        default_top_k=5,
-        no_match_threshold=0.35,
-    )
+    service, _ = _service([_result("weak", 0.1)])
 
-    results = await service.search("query")
+    results = await service.search("query", groups=["AllEmployees"])
 
     assert results == []
 
 
 async def test_search_returns_empty_when_vector_search_has_no_candidates() -> None:
-    vector_search = FakeVectorSearchService([])
-    service = SearchService(
-        embedding=FakeEmbeddingService(),
-        vector_search=vector_search,
-        doc_metadata=await _doc_metadata(),
-        default_top_k=5,
-        no_match_threshold=0.35,
-    )
+    service, _ = _service([])
 
-    results = await service.search("query about something not in the knowledge base")
+    results = await service.search("query about something not in the knowledge base", groups=[])
 
     assert results == []
 
 
-async def test_search_builds_acl_filter_from_every_tag_across_indexed_documents() -> None:
-    vector_search = FakeVectorSearchService([])
-    doc_metadata = await _doc_metadata(
-        _document("doc-1", ["Finance"]), _document("doc-2", ["HR", "AllEmployees"])
-    )
-    service = SearchService(
-        embedding=FakeEmbeddingService(),
-        vector_search=vector_search,
-        doc_metadata=doc_metadata,
-        default_top_k=5,
-        no_match_threshold=0.35,
-    )
+async def test_search_builds_acl_filter_from_the_callers_groups() -> None:
+    service, vector_search = _service([])
 
-    await service.search("query")
+    await service.search("query", groups=["HR", "AllEmployees"])
 
     acl_filter = vector_search.calls[0][1]
-    assert acl_filter.any_of_tags == ["AllEmployees", "Finance", "HR"]
+    assert acl_filter.any_of_tags == ["HR", "AllEmployees"]
 
 
-async def test_search_with_no_indexed_documents_builds_empty_acl_filter() -> None:
-    vector_search = FakeVectorSearchService([])
-    service = SearchService(
-        embedding=FakeEmbeddingService(),
-        vector_search=vector_search,
-        doc_metadata=await _doc_metadata(),
-        default_top_k=5,
-        no_match_threshold=0.35,
-    )
+async def test_search_with_no_groups_builds_empty_acl_filter() -> None:
+    service, vector_search = _service([])
 
-    await service.search("query")
+    await service.search("query", groups=[])
 
     assert vector_search.calls[0][1].any_of_tags == []
