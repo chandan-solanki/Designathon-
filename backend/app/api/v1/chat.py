@@ -2,7 +2,7 @@ from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import get_chat_service
 from app.domain.models.citation import Citation
@@ -17,8 +17,35 @@ _LOCAL_DEV_USER_ID = "local-dev-user"
 
 
 class ChatRequest(BaseModel):
+    # Swagger UI's "Try it out" panel pre-fills every declared field with a
+    # generic type-based placeholder (e.g. "string") regardless of whether
+    # it's required — without an explicit example, that placeholder was
+    # getting submitted literally as session_id, silently merging unrelated
+    # dev-testing conversations into one "string" session. The example
+    # below is a first-message request with session_id omitted entirely, so
+    # Swagger's default request body demonstrates the intended usage
+    # instead of suggesting a fake id.
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {"message": "Explain the remote work policy."},
+                {
+                    "message": "What about managers?",
+                    "session_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                },
+            ]
+        }
+    )
+
     message: str = Field(min_length=1)
-    session_id: str | None = None
+    session_id: str | None = Field(
+        default=None,
+        description=(
+            "Omit on the first message of a new conversation — the backend "
+            "generates one and returns it in the response. Pass that same "
+            "value back on follow-up messages to continue the conversation."
+        ),
+    )
 
 
 class CitationResponse(BaseModel):

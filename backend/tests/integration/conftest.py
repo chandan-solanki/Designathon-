@@ -34,16 +34,39 @@ class FakeEmbeddingService(EmbeddingService):
 
 class FakeLLMService(LLMService):
     """Deterministic, network-free stand-in for chat generation (Sprint 7)
-    — same rationale as FakeEmbeddingService above, so chat API tests never
-    need a live Ollama server."""
+    and query rewriting (Sprint 8) — same rationale as FakeEmbeddingService
+    above, so chat API tests never need a live Ollama server.
+
+    Rewrite vs. answer-generation calls are told apart the same way a real
+    provider-agnostic LLMService would have to be: by the distinct
+    system-prompt wording PromptBuilder produces for each (build_rewrite_prompt
+    vs. build())."""
 
     async def complete(self, messages: list[Message]) -> str:
+        if _is_rewrite_prompt(messages):
+            topic = _extract_history_topic(messages)
+            latest = messages[-1].content
+            return f"{topic} {latest}".strip()
         question = messages[-1].content
         return f"Grounded answer to: {question}"
 
     async def stream_complete(self, messages: list[Message]) -> AsyncIterator[str]:
         raise NotImplementedError
         yield ""  # pragma: no cover - makes this an async generator to match the ABC
+
+
+def _is_rewrite_prompt(messages: list[Message]) -> bool:
+    return "standalone" in messages[0].content.lower()
+
+
+def _extract_history_topic(messages: list[Message]) -> str:
+    """Best-effort stand-in for real query rewriting: reuses the first
+    history turn's content as "the topic" being asked about, so a
+    follow-up like "What about managers?" rewrites into something that
+    still mentions the original subject — enough to prove ChatService's
+    rewrite wiring end to end without needing a live LLM."""
+    history_messages = messages[1:-1]
+    return history_messages[0].content if history_messages else ""
 
 
 async def _build_test_container(tmp_path: Path) -> ProviderContainer:

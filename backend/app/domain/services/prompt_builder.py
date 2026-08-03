@@ -13,6 +13,18 @@ _SYSTEM_INSTRUCTIONS = (
     f'exactly: "{NO_ANSWER_RESPONSE}"'
 )
 
+_REWRITE_SYSTEM_INSTRUCTIONS = (
+    "Given the conversation history below and the user's latest message, "
+    "rewrite the latest message into a fully standalone question that can "
+    "be understood with no conversation context at all. Resolve pronouns "
+    'and implicit references — for example, after a question about "the '
+    'remote work policy", the follow-up "What about managers?" becomes '
+    '"What does the remote work policy say about managers?". If the '
+    "latest message is already standalone, output it unchanged. "
+    "Output ONLY the rewritten question text: no explanation, no answer "
+    "to the question, no quotation marks, no preamble."
+)
+
 
 class PromptBuilder:
     """Assembles one structured prompt — grounding rules, numbered
@@ -33,6 +45,22 @@ class PromptBuilder:
         messages = [Message(role=MessageRole.SYSTEM, content=_build_system_content(chunks))]
         messages.extend(Message(role=turn.role, content=turn.content) for turn in history)
         messages.append(Message(role=MessageRole.USER, content=question))
+        return messages
+
+    def build_rewrite_prompt(
+        self, *, history: list[ChatMessage], latest_message: str
+    ) -> list[Message]:
+        """Builds the standalone-query rewrite prompt (see Sprint 8
+        roadmap) — a separate, independent prompt from build(), never used
+        for answer generation and never containing retrieved context.
+        Instructs the LLM to output only the rewritten question, never an
+        answer or explanation. ChatService uses the result only to query
+        SearchService; the original `latest_message` is what's persisted
+        to conversation history and shown to the user.
+        """
+        messages = [Message(role=MessageRole.SYSTEM, content=_REWRITE_SYSTEM_INSTRUCTIONS)]
+        messages.extend(Message(role=turn.role, content=turn.content) for turn in history)
+        messages.append(Message(role=MessageRole.USER, content=latest_message))
         return messages
 
 

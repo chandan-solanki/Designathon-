@@ -1,4 +1,5 @@
 from pathlib import Path
+from uuid import UUID
 
 from httpx import AsyncClient, Response
 
@@ -66,12 +67,32 @@ async def test_chat_generates_a_new_session_id_when_omitted(async_client: AsyncC
     assert first.json()["session_id"] != second.json()["session_id"]
 
 
+async def test_chat_generated_session_id_is_a_real_uuid(async_client: AsyncClient) -> None:
+    response = await async_client.post("/api/v1/chat", json={"message": "hello"})
+
+    # Raises ValueError if this isn't a real UUID — guards against Swagger's
+    # generic "string" placeholder ever being mistaken for a generated id.
+    UUID(response.json()["session_id"])
+
+
 async def test_chat_reuses_the_provided_session_id(async_client: AsyncClient) -> None:
     response = await async_client.post(
         "/api/v1/chat", json={"message": "hello", "session_id": "session-abc"}
     )
 
     assert response.json()["session_id"] == "session-abc"
+
+
+async def test_chat_omitting_session_id_key_entirely_still_works(
+    async_client: AsyncClient,
+) -> None:
+    """Request body has no "session_id" key at all (the real first-message
+    Swagger example) — not just session_id: null."""
+    response = await async_client.post("/api/v1/chat", json={"message": "hello"})
+
+    assert response.status_code == 200
+    assert "session_id" in response.json()
+    UUID(response.json()["session_id"])
 
 
 async def test_chat_records_audit_log_entry(async_client: AsyncClient) -> None:

@@ -139,3 +139,69 @@ def test_build_is_deterministic_for_the_same_inputs() -> None:
     second = builder.build(question="q", chunks=chunks, history=history)
 
     assert first == second
+
+
+def test_build_rewrite_prompt_returns_system_message_first_with_rewrite_instructions() -> None:
+    builder = PromptBuilder()
+
+    messages = builder.build_rewrite_prompt(history=[], latest_message="What about managers?")
+
+    assert messages[0].role == MessageRole.SYSTEM
+    assert "standalone" in messages[0].content.lower()
+    assert "rewrite" in messages[0].content.lower()
+
+
+def test_build_rewrite_prompt_instructs_the_model_never_to_answer_or_explain() -> None:
+    builder = PromptBuilder()
+
+    messages = builder.build_rewrite_prompt(history=[], latest_message="What about managers?")
+
+    system_content = messages[0].content.lower()
+    assert "only" in system_content
+    assert "no explanation" in system_content
+    assert "no answer" in system_content
+
+
+def test_build_rewrite_prompt_includes_history_messages_in_order() -> None:
+    builder = PromptBuilder()
+    history = [
+        _history_message(MessageRole.USER, "Explain the remote work policy."),
+        _history_message(MessageRole.ASSISTANT, "Employees may work remotely up to 3 days/week."),
+    ]
+
+    messages = builder.build_rewrite_prompt(history=history, latest_message="What about managers?")
+
+    assert [m.content for m in messages[1:3]] == [
+        "Explain the remote work policy.",
+        "Employees may work remotely up to 3 days/week.",
+    ]
+    assert [m.role for m in messages[1:3]] == [MessageRole.USER, MessageRole.ASSISTANT]
+
+
+def test_build_rewrite_prompt_appends_latest_message_as_final_user_message() -> None:
+    builder = PromptBuilder()
+
+    messages = builder.build_rewrite_prompt(history=[], latest_message="What about managers?")
+
+    assert messages[-1] == Message(role=MessageRole.USER, content="What about managers?")
+
+
+def test_build_rewrite_prompt_with_no_history_produces_only_system_and_user_messages() -> None:
+    builder = PromptBuilder()
+
+    messages = builder.build_rewrite_prompt(history=[], latest_message="q")
+
+    assert len(messages) == 2
+    assert [m.role for m in messages] == [MessageRole.SYSTEM, MessageRole.USER]
+
+
+def test_build_rewrite_prompt_never_includes_retrieved_context_or_grounding_rules() -> None:
+    """The rewrite prompt is a completely separate prompt from build() — it
+    must never mention retrieved context or the answer-generation grounding
+    rule, since no retrieval has happened yet at rewrite time."""
+    builder = PromptBuilder()
+
+    messages = builder.build_rewrite_prompt(history=[], latest_message="q")
+
+    assert NO_ANSWER_RESPONSE not in messages[0].content
+    assert "Context:" not in messages[0].content
