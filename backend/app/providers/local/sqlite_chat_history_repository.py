@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -39,6 +41,25 @@ class SqliteChatHistoryRepository(ChatHistoryRepository):
             )
             rows = (await session.execute(stmt)).scalars().all()
         return [_session_to_domain(row) for row in rows]
+
+    async def ensure_session(
+        self, session_id: str, user_id: str, title: str | None = None
+    ) -> None:
+        now = to_naive_utc(datetime.now(UTC))
+        async with self._sessionmaker() as session, session.begin():
+            existing = await session.get(ChatSessionORM, session_id)
+            if existing is None:
+                session.add(
+                    ChatSessionORM(
+                        id=session_id,
+                        user_id=user_id,
+                        title=title,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            else:
+                existing.updated_at = now
 
 
 def _message_to_orm(message: ChatMessage) -> ChatMessageORM:

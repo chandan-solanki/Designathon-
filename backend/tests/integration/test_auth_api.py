@@ -4,6 +4,7 @@ import jwt
 from httpx import AsyncClient
 
 from tests.integration.conftest import TEST_JWT_SECRET
+from tests.support.sse import reconstruct_chat_response
 
 
 async def test_dev_login_returns_token_and_user_for_a_known_user(
@@ -95,4 +96,4 @@ async def test_chat_still_works_after_authentication(async_client: AsyncClient) 
     response = await async_client.post("/api/v1/chat", json={"message": "hello"})
 
     assert response.status_code == 200
-    assert response.json()["session_id"]
+    assert reconstruct_chat_response(response.text)["session_id"]

@@ -15,6 +15,7 @@ from app.domain.services.search_service import SearchService
 
 _ENCODING_NAME = "cl100k_base"
 _ANSWER_SNIPPET_LENGTH = 200
+_TITLE_MAX_LENGTH = 60
 
 
 class ChatService:
@@ -63,14 +64,17 @@ class ChatService:
     ) -> ChatAnswer:
         started = time.monotonic()
 
+        # `title` is only ever applied on a session's first turn (see
+        # ChatHistoryRepository.ensure_session) — passing it on every turn
+        # is harmless, since later calls just ignore it.
+        await self._chat_history.ensure_session(session_id, user_id, title=_derive_title(message))
+
         history = await self._load_trimmed_history(session_id)
-        print('history ' , len(history))
         rewritten_query = (
             await self._rewrite_query(history=history, latest_message=message)
             if history
             else message
         )
-        print('rewritten_query ' , rewritten_query)
 
         chunks = await self._search.search(rewritten_query, groups=groups)
 
@@ -174,3 +178,14 @@ class ChatService:
                 created_at=datetime.now(UTC),
             )
         )
+
+
+def _derive_title(message: str) -> str:
+    """A session's title is its opening message, trimmed to something a
+    session-list UI can render on one line — never the rewritten query
+    (session titling, like conversation history, reflects what the user
+    actually typed)."""
+    stripped = message.strip()
+    if len(stripped) <= _TITLE_MAX_LENGTH:
+        return stripped
+    return stripped[: _TITLE_MAX_LENGTH - 1].rstrip() + "…"

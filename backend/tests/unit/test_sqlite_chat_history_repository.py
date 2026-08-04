@@ -114,3 +114,47 @@ async def test_list_sessions_returns_only_the_given_users_sessions_most_recent_f
     sessions = await repo.list_sessions("alice")
 
     assert [s.id for s in sessions] == ["s2", "s1"]
+
+
+async def test_ensure_session_creates_a_session_row_visible_via_list_sessions(
+    tmp_path: Path,
+) -> None:
+    repo, _ = await _repo(tmp_path)
+
+    await repo.ensure_session("session-1", "alice")
+
+    [session] = await repo.list_sessions("alice")
+    assert session.id == "session-1"
+
+
+async def test_ensure_session_is_idempotent_and_bumps_updated_at(tmp_path: Path) -> None:
+    repo, _ = await _repo(tmp_path)
+
+    await repo.ensure_session("session-1", "alice")
+    [first] = await repo.list_sessions("alice")
+
+    await repo.ensure_session("session-1", "alice")
+    [second] = await repo.list_sessions("alice")
+
+    assert second.id == first.id
+    assert second.created_at == first.created_at
+    assert second.updated_at >= first.updated_at
+
+
+async def test_ensure_session_sets_the_title_on_creation(tmp_path: Path) -> None:
+    repo, _ = await _repo(tmp_path)
+
+    await repo.ensure_session("session-1", "alice", title="Remote work policy")
+
+    [session] = await repo.list_sessions("alice")
+    assert session.title == "Remote work policy"
+
+
+async def test_ensure_session_never_overwrites_an_existing_title(tmp_path: Path) -> None:
+    repo, _ = await _repo(tmp_path)
+
+    await repo.ensure_session("session-1", "alice", title="First message")
+    await repo.ensure_session("session-1", "alice", title="A much later, unrelated message")
+
+    [session] = await repo.list_sessions("alice")
+    assert session.title == "First message"

@@ -82,6 +82,7 @@ class FakeLLMService(LLMService):
 class FakeChatHistoryRepository(ChatHistoryRepository):
     def __init__(self, seed: list[ChatMessage] | None = None) -> None:
         self.saved: list[ChatMessage] = list(seed or [])
+        self.ensured_sessions: list[tuple[str, str, str | None]] = []
 
     async def get_recent(self, session_id: str, limit: int) -> list[ChatMessage]:
         matching = sorted(
@@ -94,6 +95,9 @@ class FakeChatHistoryRepository(ChatHistoryRepository):
 
     async def list_sessions(self, user_id: str) -> list[ChatSession]:
         raise NotImplementedError
+
+    async def ensure_session(self, session_id: str, user_id: str, title: str | None = None) -> None:
+        self.ensured_sessions.append((session_id, user_id, title))
 
 
 class FakeAuditLogRepository(AuditLogRepository):
@@ -229,6 +233,62 @@ async def test_handle_message_persists_user_and_assistant_turns() -> None:
     assert assistant_turn.role == MessageRole.ASSISTANT
     assert assistant_turn.content == llm.answer
     assert [c.document_id for c in assistant_turn.citations] == ["doc-c1"]
+
+
+async def test_handle_message_ensures_the_session_exists_for_the_calling_user() -> None:
+    service, _, chat_history, _, _ = _service(results=[_result("c1")])
+
+    await service.handle_message(
+        session_id="session-42", user_id="alice", groups=["AllEmployees"], message="hi"
+    )
+
+    assert chat_history.ensured_sessions == [("session-42", "alice", "hi")]
+
+
+async def test_handle_message_derives_session_title_from_the_original_message() -> None:
+    service, _, chat_history, _, _ = _service(results=[_result("c1")])
+
+    await service.handle_message(
+        session_id="s1",
+        user_id="alice",
+        groups=["AllEmployees"],
+        message="  what is the remote work policy?  ",
+    )
+
+    [(_, _, title)] = chat_history.ensured_sessions
+    assert title == "what is the remote work policy?"
+
+
+async def test_handle_message_truncates_a_long_message_into_the_session_title() -> None:
+    service, _, chat_history, _, _ = _service(results=[_result("c1")])
+    long_message = "x" * 100
+
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message=long_message
+    )
+
+    [(_, _, title)] = chat_history.ensured_sessions
+    assert title is not None
+    assert len(title) == 60
+    assert title.endswith("…")
+    assert title.startswith("x" * 59)
+
+
+async def test_handle_message_uses_original_message_for_title_not_rewritten_query() -> None:
+    seed = _seed_remote_work_history()
+    service, llm, chat_history, _, _ = _service(
+        results=[_result("c1")], chat_history=FakeChatHistoryRepository(seed=seed)
+    )
+
+    await service.handle_message(
+        session_id="s1", user_id="alice", groups=["AllEmployees"], message="What about managers?"
+    )
+
+    # ensured_sessions isn't seeded (unlike `saved`) — one handle_message()
+    # call means exactly one ensure_session() call.
+    [(_, _, title)] = chat_history.ensured_sessions
+    assert title == "What about managers?"
+    assert title != llm.rewritten_query
 
 
 async def test_handle_message_persists_history_even_on_no_match() -> None:

@@ -5,6 +5,7 @@ from httpx import AsyncClient, Response
 
 from app.core.container import ProviderContainer
 from app.domain.models.chat import MessageRole
+from tests.support.sse import reconstruct_chat_response
 
 SAMPLE_DOCS = Path(__file__).resolve().parents[3] / "sample_docs"
 
@@ -45,13 +46,13 @@ async def test_follow_up_question_is_rewritten_into_a_standalone_query_before_re
         json={"message": "Explain the remote work policy.", "session_id": session_id},
     )
     assert turn1.status_code == 200
-    assert turn1.json()["citations"]
+    assert reconstruct_chat_response(turn1.text)["citations"]
 
     turn2 = await async_client.post(
         "/api/v1/chat", json={"message": "What about managers?", "session_id": session_id}
     )
     assert turn2.status_code == 200
-    turn2_body = turn2.json()
+    turn2_body = reconstruct_chat_response(turn2.text)
 
     # Retrieval was grounded, not a no-match fallback — the ambiguous
     # follow-up resolved to something retrievable.
@@ -96,7 +97,7 @@ async def test_single_turn_question_still_works_exactly_as_before(
     )
 
     assert response.status_code == 200
-    body = response.json()
+    body = reconstruct_chat_response(response.text)
     assert body["citations"]
 
     audit_response = await async_client.get("/api/v1/admin/audit-log")
@@ -127,15 +128,16 @@ async def test_conversation_started_without_session_id_continues_correctly(
         "/api/v1/chat", json={"message": "Explain the remote work policy."}
     )
     assert turn1.status_code == 200
-    session_id = turn1.json()["session_id"]
+    session_id = reconstruct_chat_response(turn1.text)["session_id"]
     UUID(session_id)  # raises if this isn't a real UUID
 
     turn2 = await async_client.post(
         "/api/v1/chat", json={"message": "What about managers?", "session_id": session_id}
     )
     assert turn2.status_code == 200
-    assert turn2.json()["session_id"] == session_id
-    assert turn2.json()["citations"]
+    turn2_body = reconstruct_chat_response(turn2.text)
+    assert turn2_body["session_id"] == session_id
+    assert turn2_body["citations"]
 
     audit_response = await async_client.get("/api/v1/admin/audit-log")
     chat_entries = [e for e in audit_response.json() if e["action"] == "chat.query"]

@@ -4,6 +4,7 @@ from pathlib import Path
 from httpx import AsyncClient, Response
 
 from app.domain.services.prompt_builder import NO_ANSWER_RESPONSE
+from tests.support.sse import reconstruct_chat_response
 
 SAMPLE_DOCS = Path(__file__).resolve().parents[3] / "sample_docs"
 
@@ -140,7 +141,7 @@ async def test_chat_falls_back_to_no_match_when_only_unauthorized_document_exist
     )
 
     assert response.status_code == 200
-    body = response.json()
+    body = reconstruct_chat_response(response.text)
     assert body["answer"] == NO_ANSWER_RESPONSE
     assert body["citations"] == []
 
