@@ -1,3 +1,5 @@
+import type { AxiosProgressEvent } from "axios";
+
 import { apiClient } from "@/lib/api-client";
 import type { Document, DocumentSummary, ReindexResponse, UploadResponse } from "@/types/document";
 
@@ -11,7 +13,11 @@ export async function getDocument(documentId: string): Promise<Document> {
   return data;
 }
 
-export async function uploadDocument(file: File, aclTags: string[]): Promise<UploadResponse> {
+export async function uploadDocument(
+  file: File,
+  aclTags: string[],
+  onUploadProgress?: (event: AxiosProgressEvent) => void
+): Promise<UploadResponse> {
   const formData = new FormData();
   formData.append("file", file);
   for (const tag of aclTags) {
@@ -19,6 +25,7 @@ export async function uploadDocument(file: File, aclTags: string[]): Promise<Upl
   }
   const { data } = await apiClient.post<UploadResponse>("/documents/upload", formData, {
     headers: { "Content-Type": "multipart/form-data" },
+    onUploadProgress,
   });
   return data;
 }

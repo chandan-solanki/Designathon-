@@ -16,6 +16,7 @@ export interface DisplayMessage {
   citationCount?: number;
   isStreaming?: boolean;
   phase?: MessagePhase;
+  createdAt: number;
 }
 
 // The backend replays an already-fully-computed answer over SSE with no
@@ -49,6 +50,7 @@ export function useChatStream(initialSessionId?: string) {
         content: message.content,
         citations: message.citations,
         phase: "done",
+        createdAt: new Date(message.created_at).getTime(),
       }))
     );
   }, []);
@@ -59,12 +61,21 @@ export function useChatStream(initialSessionId?: string) {
       if (!trimmed || isStreaming) return;
 
       const wasNewSession = !sessionId;
-      const assistantId = `assistant-${Date.now()}`;
+      const now = Date.now();
+      const assistantId = `assistant-${now}`;
 
       setMessages((prev) => [
         ...prev,
-        { id: `user-${Date.now()}`, role: "user", content: trimmed, citations: [] },
-        { id: assistantId, role: "assistant", content: "", citations: [], isStreaming: true, phase: "waiting" },
+        { id: `user-${now}`, role: "user", content: trimmed, citations: [], createdAt: now },
+        {
+          id: assistantId,
+          role: "assistant",
+          content: "",
+          citations: [],
+          isStreaming: true,
+          phase: "waiting",
+          createdAt: now,
+        },
       ]);
       setIsStreaming(true);
 
@@ -172,6 +183,20 @@ export function useChatStream(initialSessionId?: string) {
     [sessionId, isStreaming, invalidateSessions]
   );
 
+  // The backend has no dedicated "regenerate" endpoint — the only way to get
+  // a fresh generation is to resubmit the question as a normal new turn, so
+  // this re-sends the prior user message rather than replacing anything in
+  // place. Restricted by the caller to the most recent assistant message.
+  const regenerate = useCallback(
+    (assistantId: string) => {
+      const index = messages.findIndex((m) => m.id === assistantId);
+      if (index === -1) return;
+      const priorUser = [...messages.slice(0, index)].reverse().find((m) => m.role === "user");
+      if (priorUser) sendMessage(priorUser.content);
+    },
+    [messages, sendMessage]
+  );
+
   // "Stop" on an already-computed answer doesn't really mean cancel
   // generation (see module comment) — it aborts the request if it's
   // genuinely still in flight, and otherwise fast-forwards the reveal to
@@ -189,5 +214,6 @@ export function useChatStream(initialSessionId?: string) {
     stopGeneration,
     loadHistory,
     setSessionId,
+    regenerate,
   };
 }

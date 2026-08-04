@@ -42,7 +42,7 @@ export default function LoginPage() {
         <div className="flex size-11 items-center justify-center rounded-xl bg-primary text-primary-foreground">
           <SparklesIcon className="size-5" />
         </div>
-        <h1 className="font-heading text-xl font-semibold text-foreground">Enterprise RAG Knowledge Assistant</h1>
+        <h1 className="font-heading text-display text-foreground">Enterprise RAG Knowledge Assistant</h1>
         <p className="max-w-sm text-sm text-muted-foreground">
           Choose a demo account to sign in. Each persona has different document access, so answers and
           citations differ by who you&apos;re signed in as.

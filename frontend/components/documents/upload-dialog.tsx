@@ -1,6 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
+import type { AxiosProgressEvent } from "axios";
 import { Loader2Icon, UploadCloudIcon } from "lucide-react";
 import { useState } from "react";
 import { Controller, useForm } from "react-hook-form";
@@ -18,21 +19,46 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
 import { useUploadDocument } from "@/hooks/use-documents";
+import { recordDocumentSize } from "@/lib/document-size-cache";
+import { formatBytes } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { ACL_TAG_OPTIONS } from "@/types/document";
 
+const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024;
+const ALLOWED_EXTENSIONS = ["pdf", "doc", "docx", "png", "jpg", "jpeg", "tif", "tiff"];
+
 const uploadSchema = z.object({
-  file: z.instanceof(File, { message: "Select a file to upload." }),
+  file: z
+    .instanceof(File, { message: "Select a file to upload." })
+    .refine((f) => f.size <= MAX_FILE_SIZE_BYTES, `File must be smaller than ${formatBytes(MAX_FILE_SIZE_BYTES)}.`)
+    .refine(
+      (f) => ALLOWED_EXTENSIONS.includes(f.name.split(".").pop()?.toLowerCase() ?? ""),
+      "Unsupported file type — use PDF, Word, or a scanned image."
+    ),
   aclTags: z.array(z.string()).min(1, "Select at least one ACL tag."),
 });
 
 type UploadFormValues = z.infer<typeof uploadSchema>;
 
-export function UploadDialog() {
-  const [open, setOpen] = useState(false);
+export function UploadDialog({
+  open: openProp,
+  onOpenChange: onOpenChangeProp,
+}: {
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+} = {}) {
+  const [openState, setOpenState] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [progress, setProgress] = useState(0);
   const uploadMutation = useUploadDocument();
+
+  const open = openProp ?? openState;
+  function setOpen(next: boolean) {
+    setOpenState(next);
+    onOpenChangeProp?.(next);
+  }
 
   const {
     control,
@@ -57,8 +83,16 @@ export function UploadDialog() {
   }
 
   async function onSubmit(values: UploadFormValues) {
+    setProgress(0);
     try {
-      await uploadMutation.mutateAsync({ file: values.file, aclTags: values.aclTags });
+      const response = await uploadMutation.mutateAsync({
+        file: values.file,
+        aclTags: values.aclTags,
+        onUploadProgress: (event: AxiosProgressEvent) => {
+          if (event.total) setProgress(Math.round((event.loaded / event.total) * 100));
+        },
+      });
+      recordDocumentSize(response.document_id, values.file.size);
       toast.success("Document uploaded", {
         description: `${values.file.name} was ingested and indexed.`,
       });
@@ -98,7 +132,7 @@ export function UploadDialog() {
               <div
                 className={cn(
                   "flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-input px-4 py-8 text-center transition-colors",
-                  isDragging && "border-primary bg-primary/5"
+                  isDragging && "border-primary bg-primary/5 scale-[1.01]"
                 )}
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -113,11 +147,13 @@ export function UploadDialog() {
                 }}
                 onClick={() => document.getElementById("upload-file-input")?.click()}
               >
-                <UploadCloudIcon className="size-6 text-muted-foreground" />
+                <UploadCloudIcon className={cn("size-6 text-muted-foreground transition-transform", isDragging && "scale-110 text-primary")} />
                 <p className="text-sm text-foreground">
-                  {file ? file.name : "Drag & drop a file, or click to browse"}
+                  {file ? `${file.name} (${formatBytes(file.size)})` : "Drag & drop a file, or click to browse"}
                 </p>
-                <p className="text-xs text-muted-foreground">PDF, Word, or scanned documents</p>
+                <p className="text-xs text-muted-foreground">
+                  PDF, Word, or scanned documents · up to {formatBytes(MAX_FILE_SIZE_BYTES)}
+                </p>
                 <input
                   id="upload-file-input"
                   type="file"
@@ -160,12 +196,19 @@ export function UploadDialog() {
             {errors.aclTags && <p className="text-xs text-destructive">{errors.aclTags.message}</p>}
           </div>
 
+          {uploadMutation.isPending && (
+            <Progress value={progress}>
+              <ProgressLabel>Uploading…</ProgressLabel>
+              <ProgressValue />
+            </Progress>
+          )}
+
           <DialogFooter>
             <Button type="submit" disabled={uploadMutation.isPending} className="w-full sm:w-auto">
               {uploadMutation.isPending ? (
                 <>
                   <Loader2Icon className="animate-spin" />
-                  Uploading &amp; indexing…
+                  {progress < 100 ? "Uploading…" : "Indexing…"}
                 </>
               ) : (
                 "Upload"

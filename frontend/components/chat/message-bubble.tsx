@@ -1,11 +1,24 @@
 "use client";
 
-import { Loader2Icon, SearchIcon, ShieldCheckIcon } from "lucide-react";
+import { format } from "date-fns";
+import { Loader2Icon, RotateCcwIcon, SearchIcon, ShieldCheckIcon } from "lucide-react";
+import dynamic from "next/dynamic";
+import { memo } from "react";
 
 import { CitationFooter } from "@/components/chat/citation-footer";
-import { citationElementId, scrollToAndFlashCitation } from "@/components/chat/citation-utils";
+import { TypingIndicator } from "@/components/chat/typing-indicator";
+import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/ui/copy-button";
 import type { DisplayMessage } from "@/hooks/use-chat-stream";
 import { cn } from "@/lib/utils";
+
+// react-markdown + rehype-highlight + highlight.js is one of the heavier
+// leaves in the chat bundle — split it out so a page that never opens chat
+// never pays for it.
+const MarkdownRenderer = dynamic(
+  () => import("@/components/chat/markdown-renderer").then((m) => m.MarkdownRenderer),
+  { loading: () => <p className="font-content text-chat-assistant text-foreground/60">…</p> }
+);
 
 // Mirrors NO_ANSWER_RESPONSE in backend/app/domain/services/prompt_builder.py
 // — the prompt instructs the model to reply with this exact sentence
@@ -13,42 +26,30 @@ import { cn } from "@/lib/utils";
 // it's also what the backend's hardcoded zero-chunks fallback uses.
 const NO_ANSWER_TEXT = "I couldn't find that information in the uploaded documents.";
 
-function renderContentWithCitations(content: string, citationCount: number, messageId: string) {
-  if (citationCount === 0) return content;
-
-  const parts = content.split(/(\[\d+\])/g);
-  return parts.map((part, i) => {
-    const match = part.match(/^\[(\d+)\]$/);
-    if (!match) return <span key={i}>{part}</span>;
-
-    const n = Number(match[1]);
-    if (n < 1 || n > citationCount) return <span key={i}>{part}</span>;
-
-    const targetId = citationElementId(messageId, n);
-    return (
-      <a
-        key={i}
-        href={`#${targetId}`}
-        onClick={(e) => {
-          e.preventDefault();
-          scrollToAndFlashCitation(targetId);
-        }}
-        className="mx-0.5 rounded border border-primary/20 bg-primary/10 px-1 py-px font-mono text-[11px] text-primary hover:bg-primary/20"
-      >
-        [{n}]
-      </a>
-    );
-  });
+function formatTimestamp(createdAt: number) {
+  return format(new Date(createdAt), "h:mm a");
 }
 
-export function MessageBubble({ message }: { message: DisplayMessage }) {
+export const MessageBubble = memo(function MessageBubble({
+  message,
+  isLast,
+  onRegenerate,
+}: {
+  message: DisplayMessage;
+  isLast?: boolean;
+  onRegenerate?: () => void;
+}) {
   const isUser = message.role === "user";
 
   if (isUser) {
     return (
-      <div className="flex justify-end">
-        <div className="max-w-[80%] rounded-lg border border-border bg-muted px-3.5 py-2.5 text-[15px] text-foreground">
+      <div className="group/message flex flex-col items-end gap-1">
+        <div className="max-w-[80%] rounded-lg border border-border bg-muted px-3.5 py-2.5 text-chat-user text-foreground">
           {message.content}
+        </div>
+        <div className="flex items-center gap-1.5 opacity-0 transition-opacity group-hover/message:opacity-100">
+          <span className="text-[11px] text-muted-foreground">{formatTimestamp(message.createdAt)}</span>
+          <CopyButton value={message.content} label="Copy message" />
         </div>
       </div>
     );
@@ -57,10 +58,11 @@ export function MessageBubble({ message }: { message: DisplayMessage }) {
   const citationCount = message.citationCount ?? message.citations.length;
   const isWaiting = message.phase === "waiting";
   const isResolving = message.phase === "resolving";
-  const isNoAnswer = message.phase === "done" && message.content.trim() === NO_ANSWER_TEXT;
+  const isDone = message.phase === "done";
+  const isNoAnswer = isDone && message.content.trim() === NO_ANSWER_TEXT;
 
   return (
-    <div className="flex gap-3.5">
+    <div className="group/message flex gap-3.5">
       <div
         className={cn(
           "flex size-[26px] shrink-0 items-center justify-center rounded-full bg-primary",
@@ -73,9 +75,10 @@ export function MessageBubble({ message }: { message: DisplayMessage }) {
 
       <div className="min-w-0 flex-1">
         {isWaiting && (
-          <div className="flex items-center gap-1.5 font-mono text-[10px] tracking-[1.2px] text-muted-foreground uppercase">
-            <SearchIcon className="size-3 animate-pulse" />
+          <div className="flex items-center gap-2.5 font-mono text-[10px] tracking-[1.2px] text-muted-foreground uppercase">
+            <SearchIcon className="size-3" />
             Searching knowledge base…
+            <TypingIndicator />
           </div>
         )}
 
@@ -89,12 +92,12 @@ export function MessageBubble({ message }: { message: DisplayMessage }) {
         )}
 
         {!isWaiting && (
-          <p className="m-0 text-[15.5px] leading-[1.68] text-foreground">
-            {renderContentWithCitations(message.content, citationCount, message.id)}
+          <div className="relative">
+            <MarkdownRenderer content={message.content} citationCount={citationCount} messageId={message.id} />
             {message.isStreaming && !isResolving && (
               <span className="ml-0.5 inline-block h-[15px] w-[2px] translate-y-[3px] animate-blink-cursor bg-primary" />
             )}
-          </p>
+          </div>
         )}
 
         {isResolving && (
@@ -104,8 +107,27 @@ export function MessageBubble({ message }: { message: DisplayMessage }) {
           </div>
         )}
 
-        {message.phase === "done" && <CitationFooter citations={message.citations} messageId={message.id} />}
+        {isDone && <CitationFooter citations={message.citations} messageId={message.id} />}
+
+        {isDone && (
+          <div className="mt-2 flex items-center gap-1.5 opacity-0 transition-opacity group-hover/message:opacity-100">
+            <span className="text-[11px] text-muted-foreground">{formatTimestamp(message.createdAt)}</span>
+            <CopyButton value={message.content} label="Copy message" />
+            {isLast && onRegenerate && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="Regenerate response"
+                onClick={onRegenerate}
+                className="text-muted-foreground"
+              >
+                <RotateCcwIcon />
+              </Button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
-}
+});

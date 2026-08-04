@@ -25,6 +25,12 @@ export interface Persona {
   groups: string[];
 }
 
+export const ADMIN_GROUP = "Admin";
+
+export function isAdmin(user: Pick<AuthUser, "groups"> | null | undefined): boolean {
+  return Boolean(user?.groups.includes(ADMIN_GROUP));
+}
+
 // Mirrors the fixed seed catalog in backend/app/providers/local/mock_identity_provider.py.
 // There is no "list users" endpoint, so the login picker hardcodes display
 // names for the known dev accounts; the groups actually granted always come

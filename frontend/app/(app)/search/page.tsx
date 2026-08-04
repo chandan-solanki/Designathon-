@@ -1,12 +1,12 @@
 "use client";
 
-import { FileTextIcon, SearchIcon } from "lucide-react";
-import { useState } from "react";
+import { SearchIcon, SearchXIcon } from "lucide-react";
+import { useMemo, useState } from "react";
 
-import { HighlightedText } from "@/components/search/highlighted-text";
-import { Badge } from "@/components/ui/badge";
+import { ChunkCard } from "@/components/search/chunk-card";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
+import { ErrorState } from "@/components/ui/error-state";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -20,28 +20,60 @@ import { useDocuments } from "@/hooks/use-documents";
 import { useSearch } from "@/hooks/use-search";
 
 const TOP_K_OPTIONS = ["3", "5", "10", "20"];
+const ALL = "all";
 
 export default function SearchPage() {
   const [query, setQuery] = useState("");
   const [topK, setTopK] = useState("5");
   const [submittedQuery, setSubmittedQuery] = useState("");
+  const [documentFilter, setDocumentFilter] = useState(ALL);
+  const [pageFilter, setPageFilter] = useState(ALL);
   const searchMutation = useSearch();
   const documentsQuery = useDocuments();
 
-  const filenameByDocId = new Map((documentsQuery.data ?? []).map((d) => [d.id, d.filename]));
+  const filenameByDocId = useMemo(
+    () => new Map((documentsQuery.data ?? []).map((d) => [d.id, d.filename])),
+    [documentsQuery.data]
+  );
+
+  function runSearch(q: string, k: number) {
+    setSubmittedQuery(q);
+    setDocumentFilter(ALL);
+    setPageFilter(ALL);
+    searchMutation.mutate({ query: q, topK: k });
+  }
 
   function handleSearch() {
     if (!query.trim()) return;
-    setSubmittedQuery(query.trim());
-    searchMutation.mutate({ query: query.trim(), topK: Number(topK) });
+    runSearch(query.trim(), Number(topK));
   }
 
-  const results = searchMutation.data?.results ?? [];
+  const results = useMemo(() => searchMutation.data?.results ?? [], [searchMutation.data]);
+
+  // Client-side post-filters over the already-returned top-K results — the
+  // backend contract can't change this sprint, so these narrow what came
+  // back rather than issuing a filtered retrieval.
+  const documentOptions = useMemo(
+    () => Array.from(new Set(results.map((r) => r.document_id))),
+    [results]
+  );
+  const pageOptions = useMemo(
+    () =>
+      Array.from(new Set(results.map((r) => r.page_number).filter((p): p is number => p != null))).sort(
+        (a, b) => a - b
+      ),
+    [results]
+  );
+  const filteredResults = results.filter(
+    (r) =>
+      (documentFilter === ALL || r.document_id === documentFilter) &&
+      (pageFilter === ALL || String(r.page_number) === pageFilter)
+  );
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-6 p-4 sm:p-6">
       <div>
-        <h1 className="font-heading text-xl font-semibold text-foreground">Search Explorer</h1>
+        <h1 className="font-heading text-display text-foreground">Search Explorer</h1>
         <p className="text-sm text-muted-foreground">
           Raw hybrid retrieval, no generation — useful for checking what the knowledge base actually
           returns for a query, filtered to documents your groups can access.
@@ -74,39 +106,73 @@ export default function SearchPage() {
         </Button>
       </div>
 
+      {results.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Select value={documentFilter} onValueChange={(v) => v && setDocumentFilter(v)}>
+            <SelectTrigger className="w-48">
+              <SelectValue placeholder="All documents">
+                {(v: string) => (v === ALL ? "All documents" : (filenameByDocId.get(v) ?? v))}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>All documents</SelectItem>
+              {documentOptions.map((id) => (
+                <SelectItem key={id} value={id}>
+                  {filenameByDocId.get(id) ?? id}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select value={pageFilter} onValueChange={(v) => v && setPageFilter(v)}>
+            <SelectTrigger className="w-32">
+              <SelectValue placeholder="All pages">
+                {(v: string) => (v === ALL ? "All pages" : `Page ${v}`)}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>All pages</SelectItem>
+              {pageOptions.map((p) => (
+                <SelectItem key={p} value={String(p)}>
+                  Page {p}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <span className="text-xs text-muted-foreground">
+            {filteredResults.length} of {results.length} results
+          </span>
+        </div>
+      )}
+
       <div className="flex flex-col gap-3">
         {searchMutation.isPending &&
           Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-24 w-full rounded-xl" />)}
 
-        {searchMutation.isSuccess && results.length === 0 && (
-          <Card className="p-8 text-center">
-            <p className="text-sm text-foreground">Nothing found in the knowledge base for this query.</p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              This may also mean the matching documents exist but aren&apos;t tagged for your access groups —
-              access control filters results silently, with no separate &quot;access denied&quot; state.
-            </p>
-          </Card>
+        {searchMutation.isError && (
+          <ErrorState error={searchMutation.error} onRetry={() => runSearch(submittedQuery, Number(topK))} />
         )}
 
-        {results.map((result) => (
-          <Card key={result.chunk_id} className="gap-2 p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-foreground">
-                <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate">{filenameByDocId.get(result.document_id) ?? result.document_id}</span>
-              </div>
-              <Badge variant="outline" className="shrink-0 font-mono">
-                {result.score.toFixed(3)}
-              </Badge>
-            </div>
-            <div className="flex flex-wrap gap-1.5 text-xs text-muted-foreground">
-              {result.section_heading && <span>{result.section_heading}</span>}
-              {result.page_number != null && <span>· Page {result.page_number}</span>}
-            </div>
-            <CardContent className="px-0 text-sm leading-relaxed text-foreground/90">
-              <HighlightedText text={result.text} query={submittedQuery} />
-            </CardContent>
-          </Card>
+        {searchMutation.isSuccess && results.length === 0 && (
+          <EmptyState
+            icon={SearchXIcon}
+            title="Nothing found in the knowledge base for this query"
+            description={
+              'This may also mean matching documents exist but aren\'t tagged for your access groups — access control filters results silently, with no separate "access denied" state.'
+            }
+          />
+        )}
+
+        {searchMutation.isSuccess && results.length > 0 && filteredResults.length === 0 && (
+          <EmptyState icon={SearchXIcon} title="No results match the current filters" />
+        )}
+
+        {filteredResults.map((result) => (
+          <ChunkCard
+            key={result.chunk_id}
+            result={result}
+            filename={filenameByDocId.get(result.document_id) ?? result.document_id}
+            query={submittedQuery}
+          />
         ))}
       </div>
     </div>

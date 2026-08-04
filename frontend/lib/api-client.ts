@@ -1,4 +1,5 @@
 import axios from "axios";
+import { toast } from "sonner";
 
 import { clearStoredSession, getStoredToken } from "@/lib/auth-storage";
 
@@ -23,6 +24,7 @@ apiClient.interceptors.response.use(
     if (error.response?.status === 401 && typeof window !== "undefined") {
       clearStoredSession();
       if (window.location.pathname !== "/login") {
+        toast.error("Session expired", { description: "Please sign in again." });
         window.location.href = "/login";
       }
     }

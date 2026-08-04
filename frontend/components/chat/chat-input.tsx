@@ -37,9 +37,10 @@ export function ChatInput({
               submit();
             }
           }}
-          placeholder="Ask about policy, finance or security documentation…"
+          disabled={isStreaming}
+          placeholder={isStreaming ? "Waiting for response…" : "Ask about policy, finance or security documentation…"}
           rows={1}
-          className="max-h-40 min-h-9 flex-1 resize-none border-none bg-transparent p-0 text-[15px] shadow-none focus-visible:ring-0 dark:bg-transparent"
+          className="max-h-40 min-h-9 flex-1 resize-none border-none bg-transparent p-0 text-[15px] shadow-none focus-visible:ring-0 disabled:bg-transparent dark:bg-transparent dark:disabled:bg-transparent"
         />
         {isStreaming ? (
           <Button type="button" onClick={onStop} title="Fast-forward / stop" className="shrink-0">

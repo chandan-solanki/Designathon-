@@ -4,7 +4,9 @@ import { format } from "date-fns";
 import { CircleAlertIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
+import { ErrorState } from "@/components/ui/error-state";
 import { DocumentStatusBadge } from "@/components/documents/status-badge";
+import { FileIcon } from "@/components/documents/file-icon";
 import {
   Sheet,
   SheetContent,
@@ -14,6 +16,8 @@ import {
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useDocument } from "@/hooks/use-documents";
+import { getDocumentSize } from "@/lib/document-size-cache";
+import { formatBytes } from "@/lib/format";
 
 function Field({ label, value }: { label: string; value: React.ReactNode }) {
   return (
@@ -31,13 +35,17 @@ export function DocumentDetailSheet({
   documentId: string | null;
   onOpenChange: (open: boolean) => void;
 }) {
-  const { data: document, isLoading } = useDocument(documentId ?? undefined);
+  const { data: document, isLoading, isError, error, refetch } = useDocument(documentId ?? undefined);
+  const size = document ? getDocumentSize(document.id) : undefined;
 
   return (
     <Sheet open={documentId !== null} onOpenChange={onOpenChange}>
       <SheetContent>
         <SheetHeader>
-          <SheetTitle>Document details</SheetTitle>
+          <SheetTitle className="flex items-center gap-2">
+            {document && <FileIcon filename={document.filename} className="size-4 text-muted-foreground" />}
+            Document details
+          </SheetTitle>
           <SheetDescription>Metadata as stored by the ingestion pipeline.</SheetDescription>
         </SheetHeader>
 
@@ -50,11 +58,14 @@ export function DocumentDetailSheet({
             </>
           )}
 
+          {isError && <ErrorState error={error} onRetry={() => refetch()} />}
+
           {document && (
             <>
               <Field label="Filename" value={document.filename} />
               <Field label="Status" value={<DocumentStatusBadge status={document.status} />} />
               <Field label="Content type" value={document.content_type} />
+              <Field label="Size" value={size != null ? formatBytes(size) : "—"} />
               <Field
                 label="ACL tags"
                 value={
