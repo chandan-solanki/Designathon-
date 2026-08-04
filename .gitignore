@@ -28,5 +28,8 @@ Thumbs.db
 .vscode/
 .idea/
 
+# dev.sh / stop.sh runtime logs
+.dev-logs/
+
 # Claude Code personal/local settings (project settings.json stays tracked)
 .claude/settings.local.json

@@ -1,0 +1,63 @@
+"use client";
+
+import { Loader2Icon } from "lucide-react";
+import { useState } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { useAuth } from "@/hooks/use-auth";
+
+export function ChatInput({
+  onSend,
+  onStop,
+  isStreaming,
+}: {
+  onSend: (text: string) => void;
+  onStop: () => void;
+  isStreaming: boolean;
+}) {
+  const { user } = useAuth();
+  const [value, setValue] = useState("");
+
+  function submit() {
+    if (!value.trim() || isStreaming) return;
+    onSend(value);
+    setValue("");
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-3 rounded-lg border border-input bg-background py-2 pr-2 pl-4">
+        <Textarea
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+          placeholder="Ask about policy, finance or security documentation…"
+          rows={1}
+          className="max-h-40 min-h-9 flex-1 resize-none border-none bg-transparent p-0 text-[15px] shadow-none focus-visible:ring-0 dark:bg-transparent"
+        />
+        {isStreaming ? (
+          <Button type="button" onClick={onStop} title="Fast-forward / stop" className="shrink-0">
+            <Loader2Icon className="size-3.5 animate-spin" />
+            Generating…
+          </Button>
+        ) : (
+          <Button type="button" onClick={submit} disabled={!value.trim()} className="shrink-0">
+            Send
+          </Button>
+        )}
+      </div>
+
+      <div className="flex items-center gap-2 px-1 font-mono text-[11px] text-muted-foreground">
+        {user && <span>{user.groups.join(" · ")}</span>}
+        <span className="text-border">|</span>
+        <span>answers cite sources · restricted documents are never surfaced</span>
+      </div>
+    </div>
+  );
+}
