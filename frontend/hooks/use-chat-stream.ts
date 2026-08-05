@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useInvalidateChatSessions } from "@/hooks/use-chat-sessions";
+import { getStreamingSpeedMultiplier } from "@/lib/user-settings";
 import { streamChat } from "@/services/chat-service";
 import type { ChatMessage, Citation, MessageRole } from "@/types/chat";
 
@@ -63,6 +64,17 @@ export function useChatStream(initialSessionId?: string) {
       const wasNewSession = !sessionId;
       const now = Date.now();
       const assistantId = `assistant-${now}`;
+
+      // Read once per send (not reactively mid-stream) — matches the
+      // Settings page's "Streaming speed" control (lib/user-settings.ts).
+      // "instant" (multiplier 0) reveals the whole answer in a single tick
+      // instead of looping at a 0ms interval, which would still be N
+      // separate renders for a long answer.
+      const speedMultiplier = getStreamingSpeedMultiplier();
+      const isInstant = speedMultiplier === 0;
+      const revealChunkSize = isInstant ? Number.MAX_SAFE_INTEGER : REVEAL_CHUNK_SIZE;
+      const revealIntervalMs = isInstant ? 0 : Math.round(REVEAL_INTERVAL_MS * speedMultiplier);
+      const resolveDelayMs = Math.round(RESOLVE_DELAY_MS * speedMultiplier);
 
       setMessages((prev) => [
         ...prev,
@@ -130,28 +142,28 @@ export function useChatStream(initialSessionId?: string) {
         }
         if (pendingText.length > 0) {
           if (phase !== "revealing") setPhase("revealing");
-          const chunk = pendingText.slice(0, REVEAL_CHUNK_SIZE);
-          pendingText = pendingText.slice(REVEAL_CHUNK_SIZE);
+          const chunk = pendingText.slice(0, revealChunkSize);
+          pendingText = pendingText.slice(revealChunkSize);
           setMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + chunk } : m))
           );
-          revealTimer = setTimeout(tick, REVEAL_INTERVAL_MS);
+          revealTimer = setTimeout(tick, revealIntervalMs);
         } else if (networkDone) {
           if (phase !== "resolving") {
             setPhase("resolving");
-            revealTimer = setTimeout(tick, RESOLVE_DELAY_MS);
+            revealTimer = setTimeout(tick, resolveDelayMs);
             return;
           }
           finalize();
         } else {
-          revealTimer = setTimeout(tick, REVEAL_INTERVAL_MS);
+          revealTimer = setTimeout(tick, revealIntervalMs);
         }
       }
 
       stopRevealRef.current = () => {
         stopped = true;
       };
-      revealTimer = setTimeout(tick, REVEAL_INTERVAL_MS);
+      revealTimer = setTimeout(tick, revealIntervalMs);
 
       const controller = new AbortController();
       abortRef.current = controller;

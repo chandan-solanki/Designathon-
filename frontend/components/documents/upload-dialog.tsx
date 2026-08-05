@@ -20,7 +20,7 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
-import { useUploadDocument } from "@/hooks/use-documents";
+import { useDocuments, useUploadDocument } from "@/hooks/use-documents";
 import { recordDocumentSize } from "@/lib/document-size-cache";
 import { formatBytes } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -53,6 +53,7 @@ export function UploadDialog({
   const [isDragging, setIsDragging] = useState(false);
   const [progress, setProgress] = useState(0);
   const uploadMutation = useUploadDocument();
+  const documentsQuery = useDocuments();
 
   const open = openProp ?? openState;
   function setOpen(next: boolean) {
@@ -84,6 +85,17 @@ export function UploadDialog({
 
   async function onSubmit(values: UploadFormValues) {
     setProgress(0);
+    // Filename-only heuristic (no content hash from the backend) — a
+    // same-name upload is a common accident (re-uploading instead of
+    // reindexing), so this warns but doesn't block; the upload proceeds.
+    const isDuplicateName = (documentsQuery.data ?? []).some(
+      (doc) => doc.filename.trim().toLowerCase() === values.file.name.trim().toLowerCase()
+    );
+    if (isDuplicateName) {
+      toast.warning("A document with this filename already exists", {
+        description: "Uploading anyway — this will create a second, separate document.",
+      });
+    }
     try {
       const response = await uploadMutation.mutateAsync({
         file: values.file,
@@ -180,7 +192,7 @@ export function UploadDialog({
                         key={tag}
                         onClick={() => toggleTag(tag, field.value)}
                         className={cn(
-                          "rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                          "cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors",
                           selected
                             ? "border-primary bg-primary text-primary-foreground"
                             : "border-input bg-transparent text-muted-foreground hover:bg-muted"

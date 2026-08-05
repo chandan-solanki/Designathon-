@@ -1,11 +1,12 @@
 "use client";
 
 import { Loader2Icon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/hooks/use-auth";
+import { CHAT_INPUT_ID, consumeChatInputFocusRequest } from "@/hooks/use-keyboard-shortcuts";
 
 export function ChatInput({
   onSend,
@@ -18,6 +19,13 @@ export function ChatInput({
 }) {
   const { user } = useAuth();
   const [value, setValue] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Picks up a Ctrl+/ focus request made before this page (or a fresh /chat
+  // navigation) existed — see hooks/use-keyboard-shortcuts.ts.
+  useEffect(() => {
+    if (consumeChatInputFocusRequest()) textareaRef.current?.focus();
+  }, []);
 
   function submit() {
     if (!value.trim() || isStreaming) return;
@@ -29,6 +37,8 @@ export function ChatInput({
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-3 rounded-lg border border-input bg-background py-2 pr-2 pl-4">
         <Textarea
+          id={CHAT_INPUT_ID}
+          ref={textareaRef}
           value={value}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {

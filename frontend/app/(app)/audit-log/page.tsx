@@ -19,6 +19,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useAuditLog } from "@/hooks/use-audit-log";
+import { useInfiniteScrollTrigger } from "@/hooks/use-infinite-scroll-trigger";
 import { DEMO_PERSONAS } from "@/types/auth";
 
 const LIMIT_STEP = 50;
@@ -38,6 +39,13 @@ export default function AuditLogPage() {
     userId: userId === "all" ? undefined : userId,
     limit,
   });
+
+  const hasMore = Boolean(entries && entries.length >= limit);
+  // The functional updater form (`l => l + STEP`) is what makes it safe for
+  // this callback's identity to go stale inside the observer's closure (see
+  // the hook's own comment) — it never needs to read the latest `limit`
+  // from render scope.
+  const sentinelRef = useInfiniteScrollTrigger(() => setLimit((l) => l + LIMIT_STEP), hasMore && !isFetching);
 
   return (
     <AdminGuard>
@@ -127,10 +135,16 @@ export default function AuditLogPage() {
           </Table>
         </div>
 
-        {entries && entries.length >= limit && (
-          <Button variant="outline" onClick={() => setLimit((l) => l + LIMIT_STEP)} disabled={isFetching}>
-            {isFetching ? "Loading…" : "Load more"}
-          </Button>
+        {hasMore && (
+          <>
+            {/* Auto-loads the next page once scrolled near — see
+                use-infinite-scroll-trigger.ts. The button beneath it stays
+                as the explicit, keyboard-reachable fallback. */}
+            <div ref={sentinelRef} aria-hidden className="h-px w-full" />
+            <Button variant="outline" onClick={() => setLimit((l) => l + LIMIT_STEP)} disabled={isFetching}>
+              {isFetching ? "Loading…" : "Load more"}
+            </Button>
+          </>
         )}
       </div>
     </AdminGuard>

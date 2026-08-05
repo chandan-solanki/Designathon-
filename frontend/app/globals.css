@@ -160,6 +160,9 @@
   --chart-4: #eda100;
   --chart-5: #e87ba4;
   --radius: 0.625rem;
+  /* Default matches the previous hardcoded max-w-3xl; overridden at runtime
+     by settings-effects.tsx from the Settings page's "Chat width" control. */
+  --chat-max-width: 48rem;
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
   --sidebar-primary: oklch(0.38 0.07 258);
@@ -222,6 +225,32 @@
   body {
     @apply bg-background font-sans text-foreground;
   }
+}
+
+/* Settings page (app/(app)/settings) — data-font-size / data-compact are set
+   on <html> by components/layout/settings-effects.tsx. Percentage font-size
+   on <html> scales every rem-based size in the app uniformly; compact mode
+   is scoped to a handful of high-traffic spots rather than a global spacing
+   rewrite, to keep the change low-risk. */
+html[data-font-size="sm"] {
+  font-size: 93.75%;
+}
+html[data-font-size="lg"] {
+  font-size: 106.25%;
+}
+
+html[data-compact="true"] [data-conversation-row] {
+  padding-block: 0.375rem;
+}
+html[data-compact="true"] [data-slot="table-cell"],
+html[data-compact="true"] [data-slot="table-head"] {
+  padding-block: 0.375rem;
+}
+html[data-compact="true"] .markdown-body p {
+  margin: 0.5em 0;
+}
+html[data-compact="true"] [data-chat-turns] {
+  gap: 1.25rem;
 }
 
 @keyframes blink-cursor {

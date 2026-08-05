@@ -2,7 +2,7 @@
 
 import { ArrowDownIcon, ShieldCheckIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ChatHeader } from "@/components/chat/chat-header";
 import { ChatInput } from "@/components/chat/chat-input";
@@ -10,8 +10,20 @@ import { MessageBubble } from "@/components/chat/message-bubble";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/use-auth";
 import { useSessionMessages } from "@/hooks/use-chat-sessions";
-import { useChatStream, type MessagePhase } from "@/hooks/use-chat-stream";
+import { useChatStream, type DisplayMessage, type MessagePhase } from "@/hooks/use-chat-stream";
+import { getLocalSession, isLocalSessionId, removeLocalSession } from "@/lib/conversation-overlay";
 import { DEMO_PERSONAS } from "@/types/auth";
+import type { ChatMessage } from "@/types/chat";
+
+function toChatMessages(messages: DisplayMessage[]): ChatMessage[] {
+  return messages.map((m) => ({
+    id: m.id,
+    role: m.role,
+    content: m.content,
+    citations: m.citations,
+    created_at: new Date(m.createdAt).toISOString(),
+  }));
+}
 
 const SUGGESTED_QUESTIONS = [
   "What is the remote work policy?",
@@ -32,6 +44,12 @@ const PHASE_STATUS: Record<MessagePhase, string> = {
 export function ChatView({ sessionId }: { sessionId?: string }) {
   const router = useRouter();
   const { user } = useAuth();
+  // Duplicate() (sidebar/chat-header) creates a local-only "fork" session
+  // with no backend session_id — it's read from localStorage, and the
+  // first message sent while viewing one mints a genuine new backend
+  // session exactly like starting a brand-new chat (see the mint effect
+  // below), rather than trying to replay history through the LLM again.
+  const isLocal = isLocalSessionId(sessionId);
   const {
     messages,
     isStreaming,
@@ -40,37 +58,60 @@ export function ChatView({ sessionId }: { sessionId?: string }) {
     loadHistory,
     regenerate,
     sessionId: mintedSessionId,
-  } = useChatStream(sessionId);
-  const historyQuery = useSessionMessages(sessionId);
+  } = useChatStream(isLocal ? undefined : sessionId);
+  const historyQuery = useSessionMessages(isLocal ? undefined : sessionId);
   const scrollRef = useRef<HTMLDivElement>(null);
   const loadedHistoryFor = useRef<string | undefined>(undefined);
   const isNearBottomRef = useRef(true);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
   useEffect(() => {
-    if (sessionId && historyQuery.data && loadedHistoryFor.current !== sessionId) {
+    if (!sessionId || loadedHistoryFor.current === sessionId) return;
+    if (isLocal) {
+      const local = user && getLocalSession(user.id, sessionId);
+      if (local) {
+        loadHistory(local.messages);
+        loadedHistoryFor.current = sessionId;
+      }
+    } else if (historyQuery.data) {
       loadHistory(historyQuery.data);
       loadedHistoryFor.current = sessionId;
     }
-  }, [sessionId, historyQuery.data, loadHistory]);
+  }, [sessionId, isLocal, user, historyQuery.data, loadHistory]);
 
   useEffect(() => {
     // Only auto-follow the stream if the user was already near the bottom —
     // if they've scrolled up to reread earlier messages, don't yank them
     // back down on every token.
+    //
+    // `behavior: "instant"` is deliberate, not an oversight — this effect
+    // re-fires on every reveal tick while streaming (every ~15ms, see
+    // REVEAL_INTERVAL_MS in use-chat-stream.ts). The container also has
+    // `scroll-smooth` (CSS scroll-behavior) for the deliberate "Jump to
+    // latest" button below, but "smooth" here would retarget a still-
+    // in-flight browser scroll animation on every single tick — for the
+    // whole duration of a response, that animation never actually finishes,
+    // so it keeps re-asserting "we're at the bottom" and steamrolls any
+    // attempt to grab the scrollbar and scroll up mid-stream. "instant"
+    // bypasses the CSS scroll-behavior for just this call, snapping in one
+    // frame instead of animating, so it can't fight a manual scroll that
+    // happens between ticks.
     if (isNearBottomRef.current) {
-      scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+      scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "instant" });
     }
   }, [messages]);
 
   useEffect(() => {
-    // A brand-new conversation only gets its session_id from the terminal
-    // SSE "citations" event (see chat-service.ts) — once it arrives, move
-    // the URL to /chat/[id] so a refresh or back-navigation doesn't lose it.
-    if (!sessionId && mintedSessionId) {
+    // A brand-new conversation (or a local fork's first real message) only
+    // gets its session_id from the terminal SSE "citations" event (see
+    // chat-service.ts) — once it arrives, move the URL to /chat/[id] so a
+    // refresh or back-navigation doesn't lose it, and retire the now-
+    // superseded local fork in favor of the real session.
+    if ((!sessionId || isLocal) && mintedSessionId) {
+      if (isLocal && user && sessionId) removeLocalSession(user.id, sessionId);
       router.replace(`/chat/${mintedSessionId}`);
     }
-  }, [sessionId, mintedSessionId, router]);
+  }, [sessionId, isLocal, mintedSessionId, router, user]);
 
   function handleScroll() {
     const el = scrollRef.current;
@@ -93,11 +134,12 @@ export function ChatView({ sessionId }: { sessionId?: string }) {
     sendMessage(text);
   }
 
-  const isLoadingHistory = Boolean(sessionId) && historyQuery.isLoading && messages.length === 0;
+  const isLoadingHistory = Boolean(sessionId) && !isLocal && historyQuery.isLoading && messages.length === 0;
   const showEmptyState = !isLoadingHistory && messages.length === 0;
   const persona = DEMO_PERSONAS.find((p) => p.email === user?.email);
   const firstName = (persona?.displayName ?? user?.email ?? "").split(" ")[0];
   const title = showEmptyState ? "New chat" : messages[0]?.content?.slice(0, 60) || "New chat";
+  const getMessages = useMemo(() => () => toChatMessages(messages), [messages]);
 
   const lastMessage = messages[messages.length - 1];
   const liveStatus =
@@ -105,10 +147,10 @@ export function ChatView({ sessionId }: { sessionId?: string }) {
 
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <ChatHeader title={title} sessionId={sessionId} />
+      <ChatHeader title={title} sessionId={sessionId} getMessages={getMessages} />
 
-      <div className="relative min-h-0 flex-1">
-        <div ref={scrollRef} onScroll={handleScroll} className="h-full overflow-y-auto scroll-smooth">
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div ref={scrollRef} onScroll={handleScroll} className="h-full overflow-y-auto overscroll-contain scroll-smooth">
           <div aria-live="polite" className="sr-only">
             {liveStatus}
           </div>
@@ -151,7 +193,7 @@ export function ChatView({ sessionId }: { sessionId?: string }) {
                     <button
                       key={q}
                       onClick={() => handleSend(q)}
-                      className="flex items-start gap-2.5 rounded-lg border border-border p-3 text-left text-sm text-foreground transition-colors hover:border-primary/40 hover:bg-primary/5"
+                      className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border p-3 text-left text-sm text-foreground transition-colors hover:border-primary/40 hover:bg-primary/5"
                     >
                       <span className="mt-0.5 shrink-0 font-mono text-xs text-muted-foreground">
                         {String(i + 1).padStart(2, "0")}
@@ -170,7 +212,7 @@ export function ChatView({ sessionId }: { sessionId?: string }) {
             // area with a large empty gap below — min-h-full + justify-end
             // still scrolls normally once content overflows the container.
             <div className="flex min-h-full flex-col justify-end">
-              <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 p-4 py-8 sm:p-6">
+              <div data-chat-turns className="mx-auto flex w-full max-w-[var(--chat-max-width)] flex-col gap-8 p-4 py-8 sm:p-6">
                 {messages.map((message, i) => (
                   <MessageBubble
                     key={message.id}
@@ -188,7 +230,7 @@ export function ChatView({ sessionId }: { sessionId?: string }) {
           <button
             type="button"
             onClick={jumpToLatest}
-            className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground shadow-md transition-colors hover:bg-muted"
+            className="absolute bottom-4 left-1/2 flex -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground shadow-md transition-colors hover:bg-muted"
           >
             <ArrowDownIcon className="size-3.5" />
             Jump to latest
@@ -196,7 +238,7 @@ export function ChatView({ sessionId }: { sessionId?: string }) {
         )}
       </div>
 
-      <div className="mx-auto w-full max-w-3xl p-4 sm:p-6">
+      <div className="mx-auto w-full max-w-[var(--chat-max-width)] p-4 sm:p-6">
         <ChatInput onSend={handleSend} onStop={stopGeneration} isStreaming={isStreaming} />
       </div>
     </div>

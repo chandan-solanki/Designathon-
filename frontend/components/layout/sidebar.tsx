@@ -1,6 +1,6 @@
 "use client";
 
-import { formatDistanceToNow } from "date-fns";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   FileTextIcon,
   LayoutDashboardIcon,
@@ -11,20 +11,49 @@ import {
   PlusIcon,
   ScrollTextIcon,
   SearchIcon,
+  Settings2Icon,
   SparklesIcon,
 } from "lucide-react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 
+import { ConversationRow } from "@/components/chat/conversation-row";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAuth } from "@/hooks/use-auth";
 import { useChatSessions } from "@/hooks/use-chat-sessions";
+import { getSessionMessages } from "@/services/chat-service";
+import type { ExportFormat } from "@/lib/conversation-export";
+import { exportConversation } from "@/lib/conversation-export";
+import {
+  createLocalFork,
+  getLocalSession,
+  hideSession,
+  isLocalSessionId,
+  mergeConversationList,
+  renameSession,
+  togglePin,
+  useConversationOverlayVersion,
+  type ConversationListItem,
+  type ConversationSortKey,
+} from "@/lib/conversation-overlay";
 import { cn } from "@/lib/utils";
 import { listDocuments } from "@/services/documents-service";
 import { DEMO_PERSONAS, isAdmin } from "@/types/auth";
@@ -43,19 +72,27 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/documents", label: "Documents", icon: FileTextIcon, prefetch: "documents", adminOnly: true },
   { href: "/search", label: "Search", icon: SearchIcon, prefetch: "documents" },
   { href: "/audit-log", label: "Audit log", icon: ScrollTextIcon, adminOnly: true },
+  { href: "/settings", label: "Settings", icon: Settings2Icon },
 ];
 
 const COLLAPSED_STORAGE_KEY = "sidebar-collapsed";
 const SESSION_SEARCH_THRESHOLD = 6;
+const VIRTUALIZE_THRESHOLD = 40;
+const ROW_HEIGHT_PX = 56;
 
 export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNavigate?: () => void } = {}) {
   const pathname = usePathname();
+  const router = useRouter();
   const { user, logout } = useAuth();
   const { data: sessions, isLoading } = useChatSessions();
   const queryClient = useQueryClient();
   const [collapsed, setCollapsed] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const [sessionQuery, setSessionQuery] = useState("");
+  const [sortKey, setSortKey] = useState<ConversationSortKey>("recent");
+  const overlayVersion = useConversationOverlayVersion();
+  const [confirmDelete, setConfirmDelete] = useState<ConversationListItem | null>(null);
+  const listParentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (mobile) return;
@@ -78,25 +115,99 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
     [user]
   );
 
-  // Pin the conversation the user is currently viewing to the top of
-  // "Recent" regardless of recency order, so navigating back into an older
-  // session doesn't leave it buried in the list.
-  const orderedSessions = useMemo(() => {
-    const list = sessions ?? [];
-    if (!activeSessionId) return list;
-    const pinnedIndex = list.findIndex((s) => s.id === activeSessionId);
-    if (pinnedIndex <= 0) return list;
-    return [list[pinnedIndex], ...list.slice(0, pinnedIndex), ...list.slice(pinnedIndex + 1)];
-  }, [sessions, activeSessionId]);
+  // The merged list already keeps pinned conversations first and the
+  // requested sort order after that (see conversation-overlay.ts) — the
+  // active conversation no longer needs its own separate "pin to top"
+  // override the way the old plain-server-list version did.
+  const mergedSessions = useMemo(
+    () => (user ? mergeConversationList(sessions ?? [], user.id, sortKey) : []),
+    // overlayVersion isn't read directly here — it exists purely to force a
+    // recompute after a rename/pin/delete/duplicate localStorage write,
+    // which mergeConversationList otherwise has no reactive way to observe.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sessions, user, sortKey, overlayVersion]
+  );
 
   const filteredSessions = useMemo(() => {
     const q = sessionQuery.trim().toLowerCase();
-    if (!q) return orderedSessions;
-    return orderedSessions.filter((s) => (s.title || "Untitled conversation").toLowerCase().includes(q));
-  }, [orderedSessions, sessionQuery]);
+    if (!q) return mergedSessions;
+    return mergedSessions.filter((s) => (s.title || "Untitled conversation").toLowerCase().includes(q));
+  }, [mergedSessions, sessionQuery]);
+
+  const shouldVirtualize = filteredSessions.length > VIRTUALIZE_THRESHOLD;
+  const rowVirtualizer = useVirtualizer({
+    count: filteredSessions.length,
+    // Returning null below the virtualize threshold (the common case) is
+    // what actually disables it — react-virtual attaches a live scroll
+    // listener to whatever element this returns and re-renders on every
+    // scroll tick to recompute visible rows, regardless of whether
+    // shouldVirtualize's branch below even reads that output. Handing it
+    // the real listParentRef unconditionally meant every scroll of a
+    // normal-sized conversation list was re-rendering the whole sidebar
+    // dozens of times a second for no reason.
+    getScrollElement: () => (shouldVirtualize ? listParentRef.current : null),
+    estimateSize: () => ROW_HEIGHT_PX,
+    overscan: 8,
+  });
 
   function prefetchDocuments() {
     queryClient.prefetchQuery({ queryKey: ["documents"], queryFn: listDocuments });
+  }
+
+  function prefetchConversation(id: string) {
+    if (isLocalSessionId(id)) return;
+    queryClient.prefetchQuery({ queryKey: ["chat", "sessions", id, "messages"], queryFn: () => getSessionMessages(id) });
+  }
+
+  async function loadMessages(item: ConversationListItem) {
+    if (item.isLocal) return getLocalSession(user!.id, item.id)?.messages ?? [];
+    return queryClient.fetchQuery({
+      queryKey: ["chat", "sessions", item.id, "messages"],
+      queryFn: () => getSessionMessages(item.id),
+    });
+  }
+
+  function handleRename(id: string, title: string) {
+    if (!user) return;
+    renameSession(user.id, id, title);
+  }
+
+  function handleTogglePin(item: ConversationListItem) {
+    if (!user) return;
+    togglePin(user.id, item.id, !item.pinned);
+  }
+
+  async function handleDuplicate(item: ConversationListItem) {
+    if (!user) return;
+    try {
+      const messages = await loadMessages(item);
+      const fork = createLocalFork(user.id, item.id, item.title || "Untitled conversation", messages);
+      toast.success("Conversation duplicated", { description: fork.title });
+      router.push(`/chat/${fork.id}`);
+      onNavigate?.();
+    } catch {
+      toast.error("Couldn't duplicate this conversation");
+    }
+  }
+
+  async function handleExport(item: ConversationListItem, format: ExportFormat) {
+    if (!user) return;
+    try {
+      const messages = await loadMessages(item);
+      const filename = exportConversation(format, item, messages);
+      toast.success("Conversation exported", {
+        description: format === "pdf" ? "Use the print dialog to save as PDF." : filename,
+      });
+    } catch {
+      toast.error("Couldn't export this conversation");
+    }
+  }
+
+  function handleDelete(item: ConversationListItem) {
+    if (!user) return;
+    hideSession(user.id, item.id);
+    setConfirmDelete(null);
+    if (activeSessionId === item.id) router.push("/chat");
   }
 
   return (
@@ -189,14 +300,32 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
       {effectiveCollapsed ? (
         <div className="flex-1" />
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pt-3">
-          <span className="px-1 pb-1.5 font-mono text-[10px] tracking-[1.2px] text-muted-foreground uppercase">
-            Recent
-          </span>
+        <div className="flex min-h-0 flex-1 flex-col pt-3">
+          <div className="flex items-center justify-between px-4 pb-1.5">
+            <span className="font-mono text-[10px] tracking-[1.2px] text-muted-foreground uppercase">Recent</span>
+            {!isLoading && (sessions?.length ?? 0) > SESSION_SEARCH_THRESHOLD && (
+              <Select value={sortKey} onValueChange={(v) => v && setSortKey(v as ConversationSortKey)}>
+                <SelectTrigger className="h-6 w-auto gap-1 border-none bg-transparent px-1.5 text-[10px] text-muted-foreground shadow-none hover:bg-sidebar-accent">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  <SelectItem value="recent">Recent</SelectItem>
+                  <SelectItem value="name">Name</SelectItem>
+                </SelectContent>
+              </Select>
+            )}
+          </div>
 
           {!isLoading && (sessions?.length ?? 0) > SESSION_SEARCH_THRESHOLD && (
-            <div className="relative mb-1.5 px-1">
-              <SearchIcon className="pointer-events-none absolute top-1/2 left-3.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <div className="relative mb-1.5 px-4">
+              {/* This container has px-4 (16px) so the search box's edges
+                  line up with the "Recent" label above it — the icon is
+                  absolutely positioned, so it's measured from the
+                  container's own edge, not inside that padding, and needs
+                  16px (container padding) + 10px (visual inset) = 26px
+                  (left-6.5) to actually land inside the Input rather than
+                  sitting in the gap before it starts. */}
+              <SearchIcon className="pointer-events-none absolute top-1/2 left-6.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={sessionQuery}
                 onChange={(e) => setSessionQuery(e.target.value)}
@@ -207,39 +336,69 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
           )}
 
           {isLoading && (
-            <div className="flex flex-col gap-1.5 px-1">
+            <div className="flex flex-col gap-1.5 px-4">
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
             </div>
           )}
 
-          {!isLoading && sessions?.length === 0 && (
-            <p className="px-1 py-3 text-xs text-muted-foreground">No conversations yet.</p>
+          {!isLoading && mergedSessions.length === 0 && (
+            <p className="px-4 py-3 text-xs text-muted-foreground">No conversations yet.</p>
           )}
 
-          {!isLoading && (sessions?.length ?? 0) > 0 && filteredSessions.length === 0 && (
-            <p className="px-1 py-3 text-xs text-muted-foreground">No conversations match &quot;{sessionQuery}&quot;.</p>
+          {!isLoading && mergedSessions.length > 0 && filteredSessions.length === 0 && (
+            <p className="px-4 py-3 text-xs text-muted-foreground">No conversations match &quot;{sessionQuery}&quot;.</p>
           )}
 
-          <div className="flex flex-col gap-0.5">
-            {filteredSessions.map((session) => (
-              <Link
-                key={session.id}
-                href={`/chat/${session.id}`}
-                onClick={onNavigate}
-                className={cn(
-                  "flex flex-col gap-0.5 rounded-lg px-3 py-2 text-sm transition-colors",
-                  session.id === activeSessionId
-                    ? "bg-primary/10 text-primary"
-                    : "text-sidebar-foreground/85 hover:bg-sidebar-accent"
-                )}
-              >
-                <span className="truncate font-medium">{session.title || "Untitled conversation"}</span>
-                <span className="text-xs text-muted-foreground">
-                  {formatDistanceToNow(new Date(session.updated_at), { addSuffix: true })}
-                </span>
-              </Link>
-            ))}
+          <div ref={listParentRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3">
+            {shouldVirtualize ? (
+              <div style={{ height: rowVirtualizer.getTotalSize(), position: "relative" }}>
+                {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+                  const item = filteredSessions[virtualRow.index];
+                  return (
+                    <div
+                      key={item.id}
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        width: "100%",
+                        transform: `translateY(${virtualRow.start}px)`,
+                      }}
+                    >
+                      <ConversationRow
+                        item={item}
+                        active={item.id === activeSessionId}
+                        onNavigate={onNavigate}
+                        onPrefetch={prefetchConversation}
+                        onRename={handleRename}
+                        onTogglePin={handleTogglePin}
+                        onDuplicate={handleDuplicate}
+                        onExport={handleExport}
+                        onDelete={setConfirmDelete}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-0.5">
+                {filteredSessions.map((item) => (
+                  <ConversationRow
+                    key={item.id}
+                    item={item}
+                    active={item.id === activeSessionId}
+                    onNavigate={onNavigate}
+                    onPrefetch={prefetchConversation}
+                    onRename={handleRename}
+                    onTogglePin={handleTogglePin}
+                    onDuplicate={handleDuplicate}
+                    onExport={handleExport}
+                    onDelete={setConfirmDelete}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -278,6 +437,31 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
           )}
         </div>
       )}
+
+      <AlertDialog open={confirmDelete !== null} onOpenChange={(open) => !open && setConfirmDelete(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete conversation?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This removes <strong>{confirmDelete?.title || "Untitled conversation"}</strong> from your conversation
+              list on this device.
+              {confirmDelete && !confirmDelete.isLocal && (
+                <>
+                  {" "}
+                  It isn&apos;t deleted from the server — an admin can still see it in the audit log — but it won&apos;t
+                  appear in your list again on this browser.
+                </>
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => confirmDelete && handleDelete(confirmDelete)}>
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </aside>
   );
 }

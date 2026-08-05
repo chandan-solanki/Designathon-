@@ -2,6 +2,7 @@
 
 import { format } from "date-fns";
 import {
+  AlertTriangleIcon,
   ArrowDownIcon,
   ArrowUpDownIcon,
   ArrowUpIcon,
@@ -18,6 +19,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import { BulkActionsBar } from "@/components/documents/bulk-actions-bar";
 import { DocumentDetailSheet } from "@/components/documents/document-detail-sheet";
 import { FileIcon } from "@/components/documents/file-icon";
 import { DocumentStatusBadge } from "@/components/documents/status-badge";
@@ -35,6 +37,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -46,6 +49,7 @@ import { ErrorState } from "@/components/ui/error-state";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDeleteDocument, useDocuments, useReindexDocument } from "@/hooks/use-documents";
 import { getDocumentSize } from "@/lib/document-size-cache";
 import { formatBytes } from "@/lib/format";
@@ -54,6 +58,10 @@ import type { DocumentSummary } from "@/types/document";
 
 const PAGE_SIZE = 10;
 type SortField = "filename" | "status" | "uploaded_at";
+
+function normalizedFilename(filename: string): string {
+  return filename.trim().toLowerCase();
+}
 
 export default function DocumentsPage() {
   const documentsQuery = useDocuments();
@@ -73,10 +81,43 @@ export default function DocumentsPage() {
   const [sortField, setSortField] = useState<SortField>("uploaded_at");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkConfirm, setBulkConfirm] = useState<"delete" | "reindex" | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   useEffect(() => {
     setPage(1);
   }, [search]);
+
+  function toggleSelected(id: string, checked: boolean) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  async function handleBulkConfirm() {
+    if (!bulkConfirm) return;
+    const ids = Array.from(selected);
+    setBulkBusy(true);
+    const mutation = bulkConfirm === "delete" ? deleteMutation : reindexMutation;
+    const results = await Promise.allSettled(ids.map((id) => mutation.mutateAsync(id)));
+    const failures = results.filter((r) => r.status === "rejected").length;
+    const succeeded = ids.length - failures;
+    if (succeeded > 0) {
+      toast.success(
+        bulkConfirm === "delete" ? `Deleted ${succeeded} document${succeeded === 1 ? "" : "s"}` : `Reindex started for ${succeeded} document${succeeded === 1 ? "" : "s"}`
+      );
+    }
+    if (failures > 0) {
+      toast.error(`${failures} document${failures === 1 ? "" : "s"} failed to ${bulkConfirm}`);
+    }
+    setBulkBusy(false);
+    setBulkConfirm(null);
+    setSelected(new Set());
+  }
 
   function handleUploadOpenChange(next: boolean) {
     setUploadOpen(next);
@@ -134,6 +175,31 @@ export default function DocumentsPage() {
   const currentPage = Math.min(page, totalPages);
   const pageItems = sorted.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
+  // Filename-based only — the backend has no content hash, so this flags
+  // "same name uploaded twice" (a real, common accident) rather than true
+  // duplicate-content detection.
+  const duplicateFilenames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const doc of documents) {
+      const key = normalizedFilename(doc.filename);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return new Set(Array.from(counts.entries()).filter(([, count]) => count > 1).map(([name]) => name));
+  }, [documents]);
+
+  const allPageSelected = pageItems.length > 0 && pageItems.every((d) => selected.has(d.id));
+
+  function toggleSelectPage(checked: boolean) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const doc of pageItems) {
+        if (checked) next.add(doc.id);
+        else next.delete(doc.id);
+      }
+      return next;
+    });
+  }
+
   function SortHeader({ field, children }: { field: SortField; children: React.ReactNode }) {
     const active = sortField === field;
     const Icon = active ? (sortDir === "asc" ? ArrowUpIcon : ArrowDownIcon) : ArrowUpDownIcon;
@@ -142,7 +208,7 @@ export default function DocumentsPage() {
         type="button"
         onClick={() => toggleSort(field)}
         className={cn(
-          "flex items-center gap-1 text-left font-medium",
+          "flex cursor-pointer items-center gap-1 text-left font-medium",
           active ? "text-foreground" : "text-muted-foreground hover:text-foreground"
         )}
       >
@@ -168,13 +234,22 @@ export default function DocumentsPage() {
         ) : (
           <>
             {!documentsQuery.isLoading && documents.length > 0 && (
-              <div className="relative max-w-sm">
-                <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search documents by filename…"
-                  className="pl-8"
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="relative max-w-sm flex-1">
+                  <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search documents by filename…"
+                    className="pl-8"
+                  />
+                </div>
+                <BulkActionsBar
+                  count={selected.size}
+                  onClear={() => setSelected(new Set())}
+                  onReindex={() => setBulkConfirm("reindex")}
+                  onDelete={() => setBulkConfirm("delete")}
+                  isBusy={bulkBusy}
                 />
               </div>
             )}
@@ -183,6 +258,13 @@ export default function DocumentsPage() {
               <Table>
                 <TableHeader>
                   <TableRow>
+                    <TableHead className="w-10">
+                      <Checkbox
+                        checked={allPageSelected}
+                        onCheckedChange={(checked) => toggleSelectPage(checked === true)}
+                        aria-label="Select all documents on this page"
+                      />
+                    </TableHead>
                     <TableHead>
                       <SortHeader field="filename">Filename</SortHeader>
                     </TableHead>
@@ -200,7 +282,7 @@ export default function DocumentsPage() {
                   {documentsQuery.isLoading &&
                     Array.from({ length: 4 }).map((_, i) => (
                       <TableRow key={i}>
-                        <TableCell colSpan={5}>
+                        <TableCell colSpan={6}>
                           <Skeleton className="h-6 w-full" />
                         </TableCell>
                       </TableRow>
@@ -208,7 +290,7 @@ export default function DocumentsPage() {
 
                   {!documentsQuery.isLoading && documents.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={5} className="p-0">
+                      <TableCell colSpan={6} className="p-0">
                         <EmptyState
                           icon={FileTextIcon}
                           title="No documents yet"
@@ -221,7 +303,7 @@ export default function DocumentsPage() {
 
                   {!documentsQuery.isLoading && documents.length > 0 && pageItems.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={5} className="py-10 text-center text-sm text-muted-foreground">
+                      <TableCell colSpan={6} className="py-10 text-center text-sm text-muted-foreground">
                         No documents match &quot;{search}&quot;.
                       </TableCell>
                     </TableRow>
@@ -229,12 +311,28 @@ export default function DocumentsPage() {
 
                   {pageItems.map((doc) => {
                     const size = getDocumentSize(doc.id);
+                    const isDuplicateName = duplicateFilenames.has(normalizedFilename(doc.filename));
                     return (
-                      <TableRow key={doc.id}>
+                      <TableRow key={doc.id} data-state={selected.has(doc.id) ? "selected" : undefined}>
+                        <TableCell>
+                          <Checkbox
+                            checked={selected.has(doc.id)}
+                            onCheckedChange={(checked) => toggleSelected(doc.id, checked === true)}
+                            aria-label={`Select ${doc.filename}`}
+                          />
+                        </TableCell>
                         <TableCell className="max-w-xs font-medium text-foreground">
                           <div className="flex items-center gap-2">
                             <FileIcon filename={doc.filename} className="size-3.5 shrink-0 text-muted-foreground" />
                             <span className="truncate">{doc.filename}</span>
+                            {isDuplicateName && (
+                              <Tooltip>
+                                <TooltipTrigger render={<span />} aria-label="Same name as another document">
+                                  <AlertTriangleIcon className="size-3.5 shrink-0 text-warning" />
+                                </TooltipTrigger>
+                                <TooltipContent>Same filename as another document in the knowledge base</TooltipContent>
+                              </Tooltip>
+                            )}
                           </div>
                         </TableCell>
                         <TableCell>
@@ -334,6 +432,31 @@ export default function DocumentsPage() {
                 disabled={deleteMutation.isPending || reindexMutation.isPending}
               >
                 {confirmAction?.type === "delete" ? "Delete" : "Reindex"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        <AlertDialog open={bulkConfirm !== null} onOpenChange={(open) => !open && setBulkConfirm(null)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {bulkConfirm === "delete" ? "Delete" : "Reindex"} {selected.size} document{selected.size === 1 ? "" : "s"}?
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {bulkConfirm === "delete"
+                  ? "This removes the selected documents and their indexed vectors permanently. This can't be undone."
+                  : "This re-runs parsing, chunking, and embedding for each selected document. They'll be temporarily unavailable in search and chat while they reprocess."}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                variant={bulkConfirm === "delete" ? "destructive" : "default"}
+                onClick={handleBulkConfirm}
+                disabled={bulkBusy}
+              >
+                {bulkConfirm === "delete" ? "Delete" : "Reindex"}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

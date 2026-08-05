@@ -20,10 +20,11 @@ const POLL_INTERVAL_MS = 3000;
 // still being worked on by the ingestion pipeline and worth polling for.
 const NON_TERMINAL_STATUSES = new Set(DOCUMENT_STATUS_SEQUENCE.slice(0, -1));
 
-export function useDocuments() {
+export function useDocuments(options: { enabled?: boolean } = {}) {
   return useQuery({
     queryKey: DOCUMENTS_KEY,
     queryFn: listDocuments,
+    enabled: options.enabled ?? true,
     refetchInterval: (query) => {
       const docs = (query.state.data as DocumentSummary[] | undefined) ?? [];
       return docs.some((d) => NON_TERMINAL_STATUSES.has(d.status)) ? POLL_INTERVAL_MS : false;

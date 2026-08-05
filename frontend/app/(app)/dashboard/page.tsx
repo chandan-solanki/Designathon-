@@ -6,8 +6,11 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useMemo } from "react";
 
+import { ActiveUsersCard } from "@/components/dashboard/active-users-card";
 import { QuickActions } from "@/components/dashboard/quick-actions";
 import { StatCard } from "@/components/dashboard/stat-card";
+import { StorageUsageCard } from "@/components/dashboard/storage-usage-card";
+import { TopQueriesCard } from "@/components/dashboard/top-queries-card";
 import { DocumentStatusBadge } from "@/components/documents/status-badge";
 import { AdminGuard } from "@/components/layout/admin-guard";
 import { Badge } from "@/components/ui/badge";
@@ -25,6 +28,10 @@ import { useDocuments } from "@/hooks/use-documents";
 // skip SSR for it entirely.
 const ActivityChart = dynamic(
   () => import("@/components/dashboard/activity-chart").then((m) => m.ActivityChart),
+  { ssr: false, loading: () => <Skeleton className="h-[220px] w-full" /> }
+);
+const SearchTrendChart = dynamic(
+  () => import("@/components/dashboard/search-trend-chart").then((m) => m.SearchTrendChart),
   { ssr: false, loading: () => <Skeleton className="h-[220px] w-full" /> }
 );
 
@@ -119,6 +126,54 @@ export default function DashboardPage() {
             </CardHeader>
             <CardContent>
               <QuickActions />
+            </CardContent>
+          </Card>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <Card className="gap-3 lg:col-span-2">
+            <CardHeader>
+              <CardTitle>Search &amp; chat volume, last 14 days</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {auditQuery.isLoading ? <Skeleton className="h-[220px] w-full" /> : <SearchTrendChart entries={auditQuery.data ?? []} />}
+            </CardContent>
+          </Card>
+
+          <Card className="gap-3">
+            <CardHeader>
+              <CardTitle>Storage usage</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {documentsQuery.isLoading ? <Skeleton className="h-9 w-full" /> : <StorageUsageCard documents={documents} />}
+            </CardContent>
+          </Card>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <Card className="gap-3">
+            <CardHeader>
+              <CardTitle>Top queries</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {auditQuery.isLoading ? (
+                <Skeleton className="h-24 w-full" />
+              ) : (
+                <TopQueriesCard entries={auditQuery.data ?? []} />
+              )}
+            </CardContent>
+          </Card>
+
+          <Card className="gap-3">
+            <CardHeader>
+              <CardTitle>Most active users</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {auditQuery.isLoading ? (
+                <Skeleton className="h-24 w-full" />
+              ) : (
+                <ActiveUsersCard entries={auditQuery.data ?? []} />
+              )}
             </CardContent>
           </Card>
         </div>

@@ -1,9 +1,10 @@
 "use client";
 
 import { SearchIcon, SearchXIcon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { ChunkCard } from "@/components/search/chunk-card";
+import { SearchHistoryPanel } from "@/components/search/search-history-panel";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
@@ -16,20 +17,42 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useAuth } from "@/hooks/use-auth";
 import { useDocuments } from "@/hooks/use-documents";
 import { useSearch } from "@/hooks/use-search";
+import {
+  clearRecentSearches,
+  getRecentSearches,
+  getSavedSearches,
+  isSearchSaved,
+  pushRecentSearch,
+  saveSearch,
+  unsaveSearch,
+  type SearchHistoryEntry,
+} from "@/lib/search-history";
 
 const TOP_K_OPTIONS = ["3", "5", "10", "20"];
 const ALL = "all";
+type SortBy = "similarity" | "filename" | "page";
 
 export default function SearchPage() {
+  const { user } = useAuth();
   const [query, setQuery] = useState("");
   const [topK, setTopK] = useState("5");
   const [submittedQuery, setSubmittedQuery] = useState("");
   const [documentFilter, setDocumentFilter] = useState(ALL);
   const [pageFilter, setPageFilter] = useState(ALL);
+  const [sortBy, setSortBy] = useState<SortBy>("similarity");
+  const [recent, setRecent] = useState<SearchHistoryEntry[]>([]);
+  const [saved, setSaved] = useState<SearchHistoryEntry[]>([]);
   const searchMutation = useSearch();
   const documentsQuery = useDocuments();
+
+  useEffect(() => {
+    if (!user) return;
+    setRecent(getRecentSearches(user.id));
+    setSaved(getSavedSearches(user.id));
+  }, [user]);
 
   const filenameByDocId = useMemo(
     () => new Map((documentsQuery.data ?? []).map((d) => [d.id, d.filename])),
@@ -41,11 +64,34 @@ export default function SearchPage() {
     setDocumentFilter(ALL);
     setPageFilter(ALL);
     searchMutation.mutate({ query: q, topK: k });
+    if (user) {
+      pushRecentSearch(user.id, q, k);
+      setRecent(getRecentSearches(user.id));
+    }
   }
 
   function handleSearch() {
     if (!query.trim()) return;
     runSearch(query.trim(), Number(topK));
+  }
+
+  function handleRunFromHistory(entry: SearchHistoryEntry) {
+    setQuery(entry.query);
+    setTopK(String(entry.topK));
+    runSearch(entry.query, entry.topK);
+  }
+
+  function handleToggleSave(entry: SearchHistoryEntry) {
+    if (!user) return;
+    if (isSearchSaved(user.id, entry.query)) unsaveSearch(user.id, entry.query);
+    else saveSearch(user.id, entry.query, entry.topK);
+    setSaved(getSavedSearches(user.id));
+  }
+
+  function handleClearRecent() {
+    if (!user) return;
+    clearRecentSearches(user.id);
+    setRecent([]);
   }
 
   const results = useMemo(() => searchMutation.data?.results ?? [], [searchMutation.data]);
@@ -69,6 +115,24 @@ export default function SearchPage() {
       (documentFilter === ALL || r.document_id === documentFilter) &&
       (pageFilter === ALL || String(r.page_number) === pageFilter)
   );
+
+  // "Similarity" is a no-op — results already arrive ranked by score
+  // descending (see search_service.py) — everything else is a client-side
+  // re-sort of that same already-returned page.
+  const sortedResults = useMemo(() => {
+    if (sortBy === "similarity") return filteredResults;
+    const list = [...filteredResults];
+    if (sortBy === "filename") {
+      list.sort((a, b) =>
+        (filenameByDocId.get(a.document_id) ?? a.document_id).localeCompare(
+          filenameByDocId.get(b.document_id) ?? b.document_id
+        )
+      );
+    } else if (sortBy === "page") {
+      list.sort((a, b) => (a.page_number ?? 0) - (b.page_number ?? 0));
+    }
+    return list;
+  }, [filteredResults, sortBy, filenameByDocId]);
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-6 p-4 sm:p-6">
@@ -106,6 +170,16 @@ export default function SearchPage() {
         </Button>
       </div>
 
+      {!query.trim() && (
+        <SearchHistoryPanel
+          recent={recent}
+          saved={saved}
+          onRun={handleRunFromHistory}
+          onToggleSave={handleToggleSave}
+          onClearRecent={handleClearRecent}
+        />
+      )}
+
       {results.length > 0 && (
         <div className="flex flex-wrap items-center gap-2">
           <Select value={documentFilter} onValueChange={(v) => v && setDocumentFilter(v)}>
@@ -138,6 +212,16 @@ export default function SearchPage() {
               ))}
             </SelectContent>
           </Select>
+          <Select value={sortBy} onValueChange={(v) => v && setSortBy(v as SortBy)}>
+            <SelectTrigger className="w-36">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="similarity">Sort: Similarity</SelectItem>
+              <SelectItem value="filename">Sort: Filename</SelectItem>
+              <SelectItem value="page">Sort: Page</SelectItem>
+            </SelectContent>
+          </Select>
           <span className="text-xs text-muted-foreground">
             {filteredResults.length} of {results.length} results
           </span>
@@ -166,7 +250,7 @@ export default function SearchPage() {
           <EmptyState icon={SearchXIcon} title="No results match the current filters" />
         )}
 
-        {filteredResults.map((result) => (
+        {sortedResults.map((result) => (
           <ChunkCard
             key={result.chunk_id}
             result={result}
