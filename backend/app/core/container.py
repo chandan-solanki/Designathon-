@@ -1,6 +1,8 @@
+import logging
 from dataclasses import dataclass
 
 from app.core.config import Settings
+from app.domain.exceptions import ConfigurationError
 from app.domain.interfaces.audit_log_repository import AuditLogRepository
 from app.domain.interfaces.chat_history_repository import ChatHistoryRepository
 from app.domain.interfaces.document_metadata_repository import DocumentMetadataRepository
@@ -24,6 +26,15 @@ from app.providers.local.sqlite_document_metadata_repository import (
     SqliteDocumentMetadataRepository,
 )
 from app.providers.local.unimplemented_llm_service import UnimplementedLLMService
+
+logger = logging.getLogger(__name__)
+
+# Retry policy for the real app's Ollama providers (roadmap Sprint 14 §1/§3)
+# — a dropped connection or timeout gets 3 attempts with exponential backoff
+# before failing the request. Unit tests construct these providers directly
+# and don't pass these, so they keep the attempts=1 (no-retry) default.
+_OLLAMA_RETRY_ATTEMPTS = 3
+_OLLAMA_RETRY_BASE_DELAY_SECONDS = 0.5
 
 
 @dataclass
@@ -56,12 +67,20 @@ def _build_parser(settings: Settings) -> DocumentParserService:
 
 def _build_embedding(settings: Settings) -> EmbeddingService:
     if settings.provider_embedding == "openai":
+        if not settings.openai_api_key:
+            raise ConfigurationError(
+                "OPENAI_API_KEY must be set when PROVIDER_EMBEDDING=openai "
+                "(see backend/.env.example)."
+            )
         return OpenAIEmbeddingService(
             api_key=settings.openai_api_key, model=settings.openai_embedding_model
         )
     if settings.provider_embedding == "ollama":
         return OllamaEmbeddingService(
-            base_url=settings.ollama_base_url, model=settings.ollama_embedding_model
+            base_url=settings.ollama_base_url,
+            model=settings.ollama_embedding_model,
+            retry_attempts=_OLLAMA_RETRY_ATTEMPTS,
+            retry_base_delay_seconds=_OLLAMA_RETRY_BASE_DELAY_SECONDS,
         )
     raise NotImplementedError("AzureOpenAIEmbeddingService lands in Sprint 17.")
 
@@ -75,7 +94,10 @@ def _build_vector_search(settings: Settings) -> VectorSearchService:
 def _build_llm(settings: Settings) -> LLMService:
     if settings.provider_llm == "ollama":
         return OllamaLLMService(
-            base_url=settings.ollama_base_url, model=settings.ollama_chat_model
+            base_url=settings.ollama_base_url,
+            model=settings.ollama_chat_model,
+            retry_attempts=_OLLAMA_RETRY_ATTEMPTS,
+            retry_base_delay_seconds=_OLLAMA_RETRY_BASE_DELAY_SECONDS,
         )
     if settings.provider_llm == "openai":
         # OpenAILLMService is intentionally not implemented (see CLAUDE.md:
@@ -88,6 +110,11 @@ def _build_llm(settings: Settings) -> LLMService:
 
 def _build_identity(settings: Settings) -> IdentityProvider:
     if settings.provider_identity == "mock":
+        if not settings.dev_jwt_secret:
+            raise ConfigurationError(
+                "DEV_JWT_SECRET must be set when PROVIDER_IDENTITY=mock "
+                "(see backend/.env.example)."
+            )
         return MockIdentityProvider(jwt_secret=settings.dev_jwt_secret)
     raise NotImplementedError("EntraIdIdentityProvider lands in Sprint 20.")
 
@@ -125,6 +152,19 @@ def build_container(settings: Settings) -> ProviderContainer:
     `PROVIDER_IDENTITY=mock`; `PROVIDER_IDENTITY=entra` raises
     NotImplementedError until Sprint 20).
     """
+    logger.info(
+        "Building provider container",
+        extra={
+            "provider_storage": settings.provider_storage,
+            "provider_document_parser": settings.provider_document_parser,
+            "provider_embedding": settings.provider_embedding,
+            "provider_vector_search": settings.provider_vector_search,
+            "provider_llm": settings.provider_llm,
+            "provider_identity": settings.provider_identity,
+            "provider_metadata_db": settings.provider_metadata_db,
+        },
+    )
+
     storage = _build_storage(settings)
     parser = _build_parser(settings)
     embedding = _build_embedding(settings)
@@ -132,6 +172,8 @@ def build_container(settings: Settings) -> ProviderContainer:
     llm = _build_llm(settings)
     identity = _build_identity(settings)
     chat_history, doc_metadata, audit_log = _build_repositories(settings)
+
+    logger.info("Provider container built successfully")
 
     return ProviderContainer(
         storage=storage,

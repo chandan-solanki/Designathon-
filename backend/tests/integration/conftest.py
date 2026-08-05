@@ -58,7 +58,14 @@ class FakeLLMService(LLMService):
             latest = messages[-1].content
             return f"{topic} {latest}".strip()
         question = messages[-1].content
-        return f"Grounded answer to: {question}"
+        # This branch only ever runs when ChatService retrieved at least one
+        # chunk (see chat_service.py's `if not chunks: ... else: ...`), so a
+        # trailing "[1]" is always a real, in-range marker — never a
+        # fabricated reference. citation_builder.build_citations() (roadmap
+        # Sprint 15) only keeps citations the answer actually cites via a
+        # "[n]" marker, so a fake answer with no marker at all would silently
+        # produce zero citations and break every test asserting on them.
+        return f"Grounded answer to: {question} [1]"
 
     async def stream_complete(self, messages: list[Message]) -> AsyncIterator[str]:
         raise NotImplementedError

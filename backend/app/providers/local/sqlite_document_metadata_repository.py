@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.domain.exceptions import DocumentNotFoundError
 from app.domain.interfaces.document_metadata_repository import DocumentMetadataRepository
 from app.domain.models.document import Document, DocumentStatus
 from app.providers.local._sqlite_datetime import to_aware_utc, to_naive_utc
@@ -11,7 +12,10 @@ from app.providers.local.sqlite_models import DocumentORM
 
 class SqliteDocumentMetadataRepository(DocumentMetadataRepository):
     """SQLite-backed DocumentMetadataRepository (see roadmap §6). Azure:
-    CosmosDocumentMetadataRepository (Sprint 19)."""
+    CosmosDocumentMetadataRepository (Sprint 19). get()/update_status()
+    raise DocumentNotFoundError (roadmap Sprint 14 §1) for an unknown id —
+    the centralized handler (app/api/error_handlers.py) maps that to a 404
+    with no per-route try/except needed."""
 
     def __init__(self, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
         self._sessionmaker = sessionmaker
@@ -24,7 +28,7 @@ class SqliteDocumentMetadataRepository(DocumentMetadataRepository):
         async with self._sessionmaker() as session:
             orm = await session.get(DocumentORM, document_id)
         if orm is None:
-            raise KeyError(document_id)
+            raise DocumentNotFoundError(document_id)
         return _to_domain(orm)
 
     async def list(self, acl_tags: list[str] | None = None) -> list[Document]:
@@ -42,7 +46,7 @@ class SqliteDocumentMetadataRepository(DocumentMetadataRepository):
         async with self._sessionmaker() as session, session.begin():
             orm = await session.get(DocumentORM, document_id)
             if orm is None:
-                raise KeyError(document_id)
+                raise DocumentNotFoundError(document_id)
             orm.status = status.value
             orm.error_message = error_message
             orm.updated_at = to_naive_utc(datetime.now(UTC))

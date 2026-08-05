@@ -1,7 +1,11 @@
+import logging
+
 from app.domain.interfaces.embedding_service import EmbeddingService
 from app.domain.interfaces.vector_search_service import VectorSearchService
 from app.domain.models.search_result import SearchResult
 from app.domain.services.security_filter_builder import build_filter
+
+logger = logging.getLogger(__name__)
 
 
 class SearchService:
@@ -46,5 +50,14 @@ class SearchService:
         candidates = await self._vector_search.search(
             query_embedding=query_embedding, acl_filter=acl_filter, top_k=effective_top_k
         )
+        results = [result for result in candidates if result.score >= self._no_match_threshold]
 
-        return [result for result in candidates if result.score >= self._no_match_threshold]
+        logger.debug(
+            "Search executed",
+            extra={
+                "top_k": effective_top_k,
+                "candidate_count": len(candidates),
+                "result_count": len(results),
+            },
+        )
+        return results

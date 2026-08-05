@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime
 
 from app.domain.interfaces.document_metadata_repository import DocumentMetadataRepository
@@ -8,6 +9,8 @@ from app.domain.interfaces.vector_search_service import VectorSearchService
 from app.domain.models.chunk import EmbeddedChunk
 from app.domain.models.document import Document, DocumentStatus
 from app.domain.services.chunking_service import ChunkingService
+
+logger = logging.getLogger(__name__)
 
 
 class IngestionService:
@@ -62,6 +65,9 @@ class IngestionService:
                 document_id=document_id, filename=filename, content=content, acl_tags=acl_tags
             )
         except Exception as exc:
+            logger.error(
+                "Ingestion pipeline failed", exc_info=True, extra={"document_id": document_id}
+            )
             await self._doc_metadata.update_status(
                 document_id, DocumentStatus.FAILED, error_message=str(exc)
             )
@@ -86,6 +92,9 @@ class IngestionService:
                 acl_tags=document.acl_tags,
             )
         except Exception as exc:
+            logger.error(
+                "Reindex pipeline failed", exc_info=True, extra={"document_id": document_id}
+            )
             await self._doc_metadata.update_status(
                 document_id, DocumentStatus.FAILED, error_message=str(exc)
             )
@@ -100,6 +109,9 @@ class IngestionService:
         parsed = await self._parser.parse(content, filename)
 
         if not parsed.has_extractable_text:
+            logger.warning(
+                "No extractable text in document", extra={"document_id": document_id}
+            )
             await self._doc_metadata.update_status(
                 document_id,
                 DocumentStatus.FAILED,
@@ -119,6 +131,9 @@ class IngestionService:
         )
 
         if not chunks:
+            logger.warning(
+                "No chunks produced from parsed content", extra={"document_id": document_id}
+            )
             await self._doc_metadata.update_status(
                 document_id,
                 DocumentStatus.FAILED,
@@ -135,3 +150,7 @@ class IngestionService:
 
         await self._vector_search.index(embedded_chunks)
         await self._doc_metadata.update_status(document_id, DocumentStatus.INDEXED)
+        logger.info(
+            "Document indexed",
+            extra={"document_id": document_id, "chunk_count": len(embedded_chunks)},
+        )

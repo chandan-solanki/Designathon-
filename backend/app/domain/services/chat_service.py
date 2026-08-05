@@ -1,3 +1,4 @@
+import logging
 import time
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -16,6 +17,8 @@ from app.domain.services.search_service import SearchService
 _ENCODING_NAME = "cl100k_base"
 _ANSWER_SNIPPET_LENGTH = 200
 _TITLE_MAX_LENGTH = 60
+
+logger = logging.getLogger(__name__)
 
 
 class ChatService:
@@ -93,7 +96,7 @@ class ChatService:
             # actually typed.
             prompt = self._prompt_builder.build(question=message, chunks=chunks, history=history)
             answer = await self._llm.complete(prompt)
-            citations = build_citations(chunks)
+            citations = build_citations(chunks, answer)
 
         await self._persist_turn(
             session_id=session_id, question=message, answer=answer, citations=citations
@@ -116,6 +119,17 @@ class ChatService:
             )
         )
 
+        logger.info(
+            "Chat turn completed",
+            extra={
+                "session_id": session_id,
+                "user_id": user_id,
+                "chunk_count": len(chunks),
+                "citation_count": len(citations),
+                "latency_ms": round(latency_ms, 2),
+            },
+        )
+
         return ChatAnswer(answer=answer, citations=citations, session_id=session_id)
 
     async def _rewrite_query(self, *, history: list[ChatMessage], latest_message: str) -> str:
@@ -134,7 +148,10 @@ class ChatService:
         )
         try:
             rewritten = await self._llm.complete(prompt)
-        except Exception:  # broad on purpose - see docstring
+        except Exception as exc:  # broad on purpose - see docstring
+            logger.warning(
+                "Query rewrite failed, falling back to the original message: %s", exc
+            )
             return latest_message
         cleaned = rewritten.strip()
         return cleaned if cleaned else latest_message

@@ -128,6 +128,46 @@ async def test_embed_raises_when_embedding_count_does_not_match_input_count() ->
         await service.embed(["hello", "world"])
 
 
+async def test_embed_retries_a_dropped_connection_and_recovers() -> None:
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise httpx.ConnectError("Connection refused", request=request)
+        return httpx.Response(200, json={"embeddings": [[0.1, 0.2]]})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    service = OllamaEmbeddingService(
+        client=client, retry_attempts=3, retry_base_delay_seconds=0
+    )
+
+    result = await service.embed(["hello"])
+
+    assert result == [[0.1, 0.2]]
+    assert attempts == 3
+
+
+async def test_embed_gives_up_after_exhausting_retry_attempts() -> None:
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        raise httpx.ConnectError("Connection refused", request=request)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    service = OllamaEmbeddingService(
+        client=client, retry_attempts=3, retry_base_delay_seconds=0
+    )
+
+    with pytest.raises(OllamaEmbeddingServiceError, match="unavailable"):
+        await service.embed(["hello"])
+
+    assert attempts == 3
+
+
 async def test_embed_uses_configured_base_url_and_model() -> None:
     captured: dict[str, object] = {}
 

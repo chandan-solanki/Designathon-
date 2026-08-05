@@ -1,6 +1,8 @@
+import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
+import pytest
 import tiktoken
 
 from app.domain.interfaces.audit_log_repository import AuditLogRepository
@@ -631,6 +633,26 @@ async def test_handle_message_falls_back_to_original_query_when_rewrite_returns_
     assert embedding.calls[-1] == ["What about managers?"]
     [entry] = audit_log.entries
     assert entry.rewritten_query == "What about managers?"
+
+
+async def test_handle_message_logs_a_warning_when_rewrite_fails(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    seed = _seed_remote_work_history()
+    llm = FakeLLMService(fail_rewrite=True)
+    service, llm, _, _, _ = _service(
+        results=[_result("c1")], llm=llm, chat_history=FakeChatHistoryRepository(seed=seed)
+    )
+
+    with caplog.at_level(logging.WARNING, logger="app.domain.services.chat_service"):
+        await service.handle_message(
+            session_id="s1",
+            user_id="alice",
+            groups=["AllEmployees"],
+            message="What about managers?",
+        )
+
+    assert any("rewrite" in record.message.lower() for record in caplog.records)
 
 
 async def test_handle_message_no_retrieval_regression_when_rewrite_is_used() -> None:

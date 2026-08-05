@@ -1,10 +1,11 @@
 from functools import lru_cache
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, Request
 
 from app.core.config import get_settings
 from app.core.container import ProviderContainer
+from app.domain.exceptions import ProviderUnavailableError
 from app.domain.services.chat_service import ChatService
 from app.domain.services.chunking_service import ChunkingService
 from app.domain.services.ingestion_service import IngestionService
@@ -15,11 +16,13 @@ from app.domain.services.search_service import SearchService
 def get_container(request: Request) -> ProviderContainer:
     """FastAPI dependency for routes that need the ProviderContainer.
 
-    Raises 503 rather than letting a None container reach a route handler.
+    Raises ProviderUnavailableError (mapped to 503 by
+    app/api/error_handlers.py) rather than letting a None container reach a
+    route handler.
     """
     container: ProviderContainer | None = request.app.state.container
     if container is None:
-        raise HTTPException(status_code=503, detail=request.app.state.provider_error)
+        raise ProviderUnavailableError(request.app.state.provider_error)
     return container
 
 

@@ -4,13 +4,14 @@ from datetime import datetime
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import get_chat_service, get_container
 from app.core.container import ProviderContainer
 from app.core.security import get_current_user
+from app.domain.exceptions import ConversationNotFoundError
 from app.domain.models.chat import ChatAnswer, MessageRole
 from app.domain.models.citation import Citation
 from app.domain.models.user import UserContext
@@ -53,7 +54,7 @@ class ChatRequest(BaseModel):
         }
     )
 
-    message: str = Field(min_length=1)
+    message: str = Field(min_length=1, max_length=8000)
     session_id: str | None = Field(
         default=None,
         description=(
@@ -180,7 +181,7 @@ async def get_session_messages(
         session.id for session in await container.chat_history.list_sessions(current_user.user_id)
     }
     if session_id not in owned_session_ids:
-        raise HTTPException(status_code=404, detail="Chat session not found")
+        raise ConversationNotFoundError()
 
     messages = await container.chat_history.get_recent(session_id, limit=limit)
     return [

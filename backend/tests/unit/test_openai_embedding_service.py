@@ -1,8 +1,10 @@
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
-from openai import AsyncOpenAI
+import pytest
+from openai import APIConnectionError, AsyncOpenAI
 
+from app.domain.exceptions import EmbeddingProviderError
 from app.providers.local.openai_embedding_service import OpenAIEmbeddingService
 
 
@@ -61,6 +63,20 @@ async def test_embed_only_fetches_uncached_texts_in_a_mixed_batch() -> None:
     mock_create.assert_awaited_once()
     assert mock_create.await_args is not None
     assert mock_create.await_args.kwargs["input"] == ["new text"]
+
+
+async def test_embed_wraps_an_openai_sdk_failure_in_embedding_provider_error() -> None:
+    mock_create = AsyncMock(
+        side_effect=APIConnectionError(request=MagicMock(), message="connection failed")
+    )
+    client = MagicMock()
+    client.embeddings.create = mock_create
+    service = OpenAIEmbeddingService(
+        api_key="test-key", model="text-embedding-3-small", client=cast(AsyncOpenAI, client)
+    )
+
+    with pytest.raises(EmbeddingProviderError, match="connection failed"):
+        await service.embed(["hello"])
 
 
 async def test_embed_with_no_texts_makes_no_api_call() -> None:

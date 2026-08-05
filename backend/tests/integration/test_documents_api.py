@@ -4,6 +4,7 @@ import pytest
 from httpx import AsyncClient, Response
 
 from app.core.container import ProviderContainer
+from app.domain.exceptions import DocumentNotFoundError
 from app.domain.models.search_result import SecurityFilter
 
 SAMPLE_DOCS = Path(__file__).resolve().parents[3] / "sample_docs"
@@ -67,6 +68,29 @@ async def test_upload_with_blank_acl_tags_returns_422(async_client: AsyncClient)
         "/api/v1/documents/upload",
         files={"file": ("it_security_policy.pdf", content, "application/pdf")},
         data={"acl_tags": [" ", ""]},
+    )
+
+    assert response.status_code == 422
+
+
+async def test_upload_rejects_an_unsupported_file_extension(async_client: AsyncClient) -> None:
+    response = await async_client.post(
+        "/api/v1/documents/upload",
+        files={"file": ("notes.txt", b"plain text content", "text/plain")},
+        data={"acl_tags": ["AllEmployees"]},
+    )
+
+    assert response.status_code == 422
+    assert "Unsupported file type" in response.json()["detail"]
+
+
+async def test_upload_rejects_a_path_traversal_filename(async_client: AsyncClient) -> None:
+    content = (SAMPLE_DOCS / "it_security_policy.pdf").read_bytes()
+
+    response = await async_client.post(
+        "/api/v1/documents/upload",
+        files={"file": ("../../etc/passwd.pdf", content, "application/pdf")},
+        data={"acl_tags": ["AllEmployees"]},
     )
 
     assert response.status_code == 422
@@ -149,7 +173,7 @@ async def test_delete_document_removes_metadata_vectors_and_file(
 
     assert response.status_code == 204
 
-    with pytest.raises(KeyError):
+    with pytest.raises(DocumentNotFoundError):
         await test_container.doc_metadata.get(document_id)
 
     with pytest.raises(FileNotFoundError):

@@ -1,5 +1,8 @@
 from pathlib import Path
 
+import pytest
+
+from app.domain.exceptions import VectorSearchError
 from app.domain.models.chunk import EmbeddedChunk
 from app.domain.models.search_result import SecurityFilter
 from app.providers.local.chroma_vector_search_service import ChromaVectorSearchService
@@ -109,3 +112,47 @@ async def test_search_on_empty_collection_returns_no_results(tmp_path: Path) -> 
     )
 
     assert results == []
+
+
+async def test_index_wraps_a_chroma_failure_in_vector_search_error(tmp_path: Path) -> None:
+    service = ChromaVectorSearchService(persist_dir=tmp_path)
+
+    def _boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("chroma upsert exploded")
+
+    service._collection.upsert = _boom  # type: ignore[method-assign]
+    chunk = _chunk("chunk-1", "doc-1", ["AllEmployees"], [0.1, 0.2, 0.3])
+
+    with pytest.raises(VectorSearchError, match="chroma upsert exploded"):
+        await service.index([chunk])
+
+
+async def test_search_wraps_a_chroma_failure_in_vector_search_error(tmp_path: Path) -> None:
+    service = ChromaVectorSearchService(persist_dir=tmp_path)
+    await service.index([_chunk("chunk-1", "doc-1", ["AllEmployees"], [0.1, 0.2, 0.3])])
+
+    def _boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("chroma query exploded")
+
+    service._collection.query = _boom  # type: ignore[method-assign,assignment]
+
+    with pytest.raises(VectorSearchError, match="chroma query exploded"):
+        await service.search(
+            query_embedding=[0.1, 0.2, 0.3],
+            acl_filter=SecurityFilter(any_of_tags=["AllEmployees"]),
+            top_k=5,
+        )
+
+
+async def test_delete_by_document_wraps_a_chroma_failure_in_vector_search_error(
+    tmp_path: Path,
+) -> None:
+    service = ChromaVectorSearchService(persist_dir=tmp_path)
+
+    def _boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("chroma delete exploded")
+
+    service._collection.delete = _boom  # type: ignore[method-assign,assignment]
+
+    with pytest.raises(VectorSearchError, match="chroma delete exploded"):
+        await service.delete_by_document("doc-1")

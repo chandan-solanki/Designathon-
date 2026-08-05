@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from app.domain.exceptions import DocumentNotFoundError
 from app.domain.models.document import Document, DocumentStatus
 from app.providers.local.sqlite_document_metadata_repository import (
     SqliteDocumentMetadataRepository,
@@ -47,10 +48,10 @@ async def test_save_and_get_round_trips_document(tmp_path: Path) -> None:
     assert fetched.uploaded_at.tzinfo is not None
 
 
-async def test_get_missing_document_raises_key_error(tmp_path: Path) -> None:
+async def test_get_missing_document_raises_document_not_found(tmp_path: Path) -> None:
     repo = await _repo(tmp_path)
 
-    with pytest.raises(KeyError):
+    with pytest.raises(DocumentNotFoundError):
         await repo.get("missing")
 
 
@@ -87,10 +88,10 @@ async def test_update_status_sets_status_and_error_message(tmp_path: Path) -> No
     assert fetched.updated_at >= document.updated_at
 
 
-async def test_update_status_missing_document_raises_key_error(tmp_path: Path) -> None:
+async def test_update_status_missing_document_raises_document_not_found(tmp_path: Path) -> None:
     repo = await _repo(tmp_path)
 
-    with pytest.raises(KeyError):
+    with pytest.raises(DocumentNotFoundError):
         await repo.update_status("missing", DocumentStatus.INDEXED)
 
 
@@ -101,7 +102,7 @@ async def test_delete_removes_document(tmp_path: Path) -> None:
 
     await repo.delete(document.id)
 
-    with pytest.raises(KeyError):
+    with pytest.raises(DocumentNotFoundError):
         await repo.get(document.id)
 
 

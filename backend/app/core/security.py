@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.api.deps import get_container
@@ -11,6 +11,7 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 
 
 async def get_current_user(
+    request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
     container: Annotated[ProviderContainer, Depends(get_container)],
 ) -> UserContext:
@@ -25,12 +26,16 @@ async def get_current_user(
     way every other route dependency does, via
     `app.dependency_overrides[get_container]` (see
     tests/integration/conftest.py).
+
+    Stashes the resolved user_id on `request.state.user_id` (roadmap
+    Sprint 14 §3) purely so RequestContextMiddleware's access log can
+    include it — no behavior here depends on that being set.
     """
     if credentials is None:
         raise HTTPException(status_code=401, detail="Missing bearer token")
 
     try:
-        return await container.identity.validate_token(credentials.credentials)
+        user = await container.identity.validate_token(credentials.credentials)
     except Exception:
         # IdentityProvider is provider-agnostic — the specific exception
         # types a validator can raise (expired/malformed/wrong-signature
@@ -38,3 +43,6 @@ async def get_current_user(
         # enumerable here, so any validation failure is a 401, never a 500
         # (same broad-catch rationale as ChatService._rewrite_query).
         raise HTTPException(status_code=401, detail="Invalid or expired token") from None
+
+    request.state.user_id = user.user_id
+    return user

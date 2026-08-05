@@ -110,6 +110,42 @@ async def test_complete_raises_on_missing_message_key() -> None:
         await service.complete(_messages())
 
 
+async def test_complete_retries_a_dropped_connection_and_recovers() -> None:
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise httpx.ConnectError("Connection refused", request=request)
+        return httpx.Response(200, json={"message": {"role": "assistant", "content": "ok"}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    service = OllamaLLMService(client=client, retry_attempts=3, retry_base_delay_seconds=0)
+
+    result = await service.complete(_messages())
+
+    assert result == "ok"
+    assert attempts == 3
+
+
+async def test_complete_gives_up_after_exhausting_retry_attempts() -> None:
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        raise httpx.ConnectError("Connection refused", request=request)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    service = OllamaLLMService(client=client, retry_attempts=3, retry_base_delay_seconds=0)
+
+    with pytest.raises(OllamaLLMServiceError, match="unavailable"):
+        await service.complete(_messages())
+
+    assert attempts == 3
+
+
 async def test_complete_uses_configured_base_url_and_model() -> None:
     captured: dict[str, object] = {}
 

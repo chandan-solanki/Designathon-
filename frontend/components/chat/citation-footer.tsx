@@ -70,7 +70,7 @@ export function CitationFooter({ citations, messageId }: { citations: Citation[]
             key={group.documentId}
             id={citationElementId(messageId, group.entries[0].index)}
             data-citation-row
-            className="flex items-center gap-3 rounded-lg border border-border p-3 transition-colors hover:border-primary/30 hover:bg-primary/5"
+            className="flex items-center gap-3 rounded-lg border border-border p-3 transition-all duration-150 hover:border-primary/30 hover:shadow-[0_2px_10px_rgba(0,0,0,0.06)]"
           >
             {/* Every citation number gets an #id an inline "[n]" marker can
                 jump to (see rehype-citation-links.ts), but a grouped row is
@@ -89,7 +89,7 @@ export function CitationFooter({ citations, messageId }: { citations: Citation[]
                         onClick={() => scrollToAndFlashInlineCitation(messageId, index)}
                       />
                     }
-                    className="cursor-pointer rounded border border-primary/20 bg-primary/10 px-1 py-px font-mono text-[11px] text-primary transition-colors hover:bg-primary/20"
+                    className="cursor-pointer rounded-sm px-0.5 font-mono text-[11px] text-primary outline-none transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring/50"
                   >
                     [{index}]
                   </TooltipTrigger>

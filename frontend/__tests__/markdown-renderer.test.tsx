@@ -34,4 +34,14 @@ describe("MarkdownRenderer", () => {
     expect(screen.getByText("js")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copy code" })).toBeInTheDocument();
   });
+
+  it("marks the wrapper data-streaming when isStreaming is true, so the CSS typing cursor (app/globals.css) attaches to the last block", () => {
+    const { container, rerender } = render(
+      <MarkdownRenderer content={"Generating…"} citationCount={0} messageId="m1" isStreaming />
+    );
+    expect(container.querySelector(".markdown-body")).toHaveAttribute("data-streaming", "true");
+
+    rerender(<MarkdownRenderer content={"Done."} citationCount={0} messageId="m1" isStreaming={false} />);
+    expect(container.querySelector(".markdown-body")).not.toHaveAttribute("data-streaming");
+  });
 });

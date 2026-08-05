@@ -90,13 +90,23 @@ export function MarkdownRenderer({
   content,
   citationCount,
   messageId,
+  isStreaming,
 }: {
   content: string;
   citationCount: number;
   messageId: string;
+  // When true, a blinking block cursor is appended (via CSS, see
+  // .markdown-body[data-streaming] in app/globals.css) right after the last
+  // rendered block's content — not a sibling DOM node, so it stays visually
+  // attached to the last character as the text grows instead of floating on
+  // its own line below the markdown output.
+  isStreaming?: boolean;
 }) {
   return (
-    <div className="markdown-body font-content max-w-[72ch] text-chat-assistant text-foreground">
+    <div
+      className="markdown-body font-content max-w-[72ch] text-chat-assistant text-foreground"
+      data-streaming={isStreaming ? "true" : undefined}
+    >
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeHighlight, [rehypeCitationLinks, { citationCount, messageId }]]}

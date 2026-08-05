@@ -1,9 +1,11 @@
 import asyncio
+import logging
 from pathlib import Path
 from typing import Any, cast
 
 import chromadb
 
+from app.domain.exceptions import VectorSearchError
 from app.domain.interfaces.vector_search_service import VectorSearchService
 from app.domain.models.chunk import EmbeddedChunk
 from app.domain.models.search_result import SearchResult, SecurityFilter
@@ -11,6 +13,8 @@ from app.domain.models.search_result import SearchResult, SecurityFilter
 _COLLECTION_NAME = "document_chunks"
 _OVER_FETCH_MULTIPLIER = 20
 _MIN_CANDIDATES = 50
+
+logger = logging.getLogger(__name__)
 
 
 class ChromaVectorSearchService(VectorSearchService):
@@ -27,6 +31,10 @@ class ChromaVectorSearchService(VectorSearchService):
     top_k is computed only from the filtered set — just the mechanism
     differs from a literal where-clause. Azure AI Search (Sprint 18) does
     this filtering natively, server-side.
+
+    index()/search()/delete_by_document() translate any chromadb-raised
+    exception into VectorSearchError (roadmap Sprint 14 §1) so callers
+    never need to know this is backed by Chroma specifically.
     """
 
     def __init__(self, persist_dir: str | Path) -> None:
@@ -38,16 +46,25 @@ class ChromaVectorSearchService(VectorSearchService):
     async def index(self, chunks: list[EmbeddedChunk]) -> None:
         if not chunks:
             return
-        await asyncio.to_thread(self._upsert_sync, chunks)
+        try:
+            await asyncio.to_thread(self._upsert_sync, chunks)
+        except Exception as exc:
+            raise _wrap(exc, "index") from exc
 
     async def search(
         self, query_embedding: list[float], acl_filter: SecurityFilter, top_k: int
     ) -> list[SearchResult]:
-        raw = await asyncio.to_thread(self._query_sync, query_embedding, top_k)
+        try:
+            raw = await asyncio.to_thread(self._query_sync, query_embedding, top_k)
+        except Exception as exc:
+            raise _wrap(exc, "search") from exc
         return _to_filtered_search_results(raw, acl_filter.any_of_tags, top_k)
 
     async def delete_by_document(self, document_id: str) -> None:
-        await asyncio.to_thread(self._collection.delete, where={"document_id": document_id})
+        try:
+            await asyncio.to_thread(self._collection.delete, where={"document_id": document_id})
+        except Exception as exc:
+            raise _wrap(exc, "delete_by_document") from exc
 
     def _upsert_sync(self, chunks: list[EmbeddedChunk]) -> None:
         # Chroma's stubs want list[Sequence[float] | Sequence[int]] rather than
@@ -72,6 +89,13 @@ class ChromaVectorSearchService(VectorSearchService):
             "dict[str, Any]",
             self._collection.query(query_embeddings=query_embeddings, n_results=n_results),
         )
+
+
+def _wrap(exc: Exception, operation: str) -> VectorSearchError:
+    logger.error(
+        "Chroma %s failed", operation, exc_info=exc, extra={"provider": "chroma"}
+    )
+    return VectorSearchError(f"Vector search {operation} failed: {exc}")
 
 
 def _to_metadata(chunk: EmbeddedChunk) -> dict[str, str | int]:

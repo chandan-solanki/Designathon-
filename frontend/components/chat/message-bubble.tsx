@@ -92,12 +92,12 @@ export const MessageBubble = memo(function MessageBubble({
         )}
 
         {!isWaiting && (
-          <div className="relative">
-            <MarkdownRenderer content={message.content} citationCount={citationCount} messageId={message.id} />
-            {message.isStreaming && !isResolving && (
-              <span className="ml-0.5 inline-block h-[15px] w-[2px] translate-y-[3px] animate-blink-cursor bg-primary" />
-            )}
-          </div>
+          <MarkdownRenderer
+            content={message.content}
+            citationCount={citationCount}
+            messageId={message.id}
+            isStreaming={message.isStreaming && !isResolving}
+          />
         )}
 
         {isResolving && (

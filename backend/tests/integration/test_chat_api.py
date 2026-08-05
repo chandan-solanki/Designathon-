@@ -39,7 +39,7 @@ async def test_chat_returns_grounded_answer_with_citations_for_matching_query(
 
     assert response.status_code == 200
     body = reconstruct_chat_response(response.text)
-    assert body["answer"] == "Grounded answer to: security policy"
+    assert body["answer"] == "Grounded answer to: security policy [1]"
     assert body["citations"]
     citation = body["citations"][0]
     assert set(citation.keys()) == {"document_id", "filename", "page_number", "section_heading"}

@@ -14,10 +14,12 @@ from app.core.container import (
     _build_vector_search,
     build_container,
 )
+from app.domain.exceptions import ConfigurationError
 from app.providers.local.chroma_vector_search_service import ChromaVectorSearchService
 from app.providers.local.local_filesystem_storage_service import LocalFilesystemStorageService
 from app.providers.local.local_pdf_parser_service import LocalPdfParserService
 from app.providers.local.mock_identity_provider import MockIdentityProvider
+from app.providers.local.ollama_embedding_service import OllamaEmbeddingService
 from app.providers.local.ollama_llm_service import OllamaLLMService
 from app.providers.local.openai_embedding_service import OpenAIEmbeddingService
 from app.providers.local.sqlite_audit_log_repository import SqliteAuditLogRepository
@@ -58,6 +60,23 @@ def test_embedding_provider_resolves_to_openai_when_configured(tmp_path: Path) -
     assert isinstance(_build_embedding(settings), OpenAIEmbeddingService)
 
 
+def test_embedding_provider_raises_configuration_error_when_openai_key_missing(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path, provider_embedding="openai", openai_api_key="")
+
+    with pytest.raises(ConfigurationError, match="OPENAI_API_KEY"):
+        _build_embedding(settings)
+
+
+def test_embedding_provider_resolves_to_ollama_without_requiring_openai_key(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path, provider_embedding="ollama", openai_api_key="")
+
+    assert isinstance(_build_embedding(settings), OllamaEmbeddingService)
+
+
 def test_vector_search_provider_resolves_to_chroma_when_configured(tmp_path: Path) -> None:
     settings = _settings(tmp_path, provider_vector_search="local")
 
@@ -68,6 +87,27 @@ def test_llm_provider_resolves_to_ollama_when_configured(tmp_path: Path) -> None
     settings = _settings(tmp_path, provider_llm="ollama")
 
     assert isinstance(_build_llm(settings), OllamaLLMService)
+
+
+def test_llm_provider_ollama_is_wired_with_retries(tmp_path: Path) -> None:
+    """roadmap Sprint 14 §1/§3: the real app's Ollama providers retry
+    transient failures, unlike a bare OllamaLLMService() which defaults to
+    no retries (see app/providers/local/ollama_llm_service.py)."""
+    settings = _settings(tmp_path, provider_llm="ollama")
+
+    llm = _build_llm(settings)
+
+    assert isinstance(llm, OllamaLLMService)
+    assert llm._retry_attempts > 1
+
+
+def test_embedding_provider_ollama_is_wired_with_retries(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, provider_embedding="ollama")
+
+    embedding = _build_embedding(settings)
+
+    assert isinstance(embedding, OllamaEmbeddingService)
+    assert embedding._retry_attempts > 1
 
 
 def test_llm_provider_resolves_to_unimplemented_when_openai_configured(tmp_path: Path) -> None:
@@ -90,6 +130,15 @@ def test_identity_provider_resolves_to_mock_when_configured(tmp_path: Path) -> N
     settings = _settings(tmp_path, provider_identity="mock")
 
     assert isinstance(_build_identity(settings), MockIdentityProvider)
+
+
+def test_identity_provider_raises_configuration_error_when_jwt_secret_missing(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path, provider_identity="mock", dev_jwt_secret="")
+
+    with pytest.raises(ConfigurationError, match="DEV_JWT_SECRET"):
+        _build_identity(settings)
 
 
 def test_identity_provider_other_than_mock_raises_not_implemented(tmp_path: Path) -> None:

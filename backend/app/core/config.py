@@ -10,6 +10,18 @@ class Settings(BaseSettings):
     Field names mirror backend/.env.example. The PROVIDER_* fields use
     Literal types so an invalid provider name fails validation at startup
     instead of surfacing as a runtime AttributeError deep in the container.
+
+    This class deliberately does *not* validate that a required value
+    (e.g. DEV_JWT_SECRET, OPENAI_API_KEY) is non-empty for the currently
+    selected PROVIDER_* switch — Settings() must always construct
+    successfully, even with an incomplete .env, so the app can still boot
+    and report its real status via /health (see app/main.py's
+    create_app()). That "fail fast, but don't crash the process" check
+    lives in app/core/container.py's _build_* functions instead (roadmap
+    Sprint 14 §4/§1), which raise ConfigurationError — caught in main.py
+    and surfaced through /health + a 503 from get_container(), the same
+    graceful-degradation path an unimplemented PROVIDER_*=azure switch
+    already takes.
     """
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -25,7 +37,6 @@ class Settings(BaseSettings):
 
     # --- App -----------------------------------------------------------
     app_env: str = "development"
-    backend_cors_origins: str = "http://localhost:3000"
 
     # --- Local providers -----------------------------------------------
     local_upload_dir: str = "./data/uploads"

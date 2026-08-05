@@ -264,7 +264,22 @@ html[data-compact="true"] [data-chat-turns] {
   }
 }
 
-.animate-blink-cursor {
+/* Streaming "typing" cursor. Rendered as a ::after on the *last* direct
+   child of the markdown output (see components/chat/markdown-renderer.tsx's
+   data-streaming attribute) rather than a sibling DOM node placed after the
+   whole rendered markdown block — a sibling node lands on its own line below
+   the text, while ::after attaches to the end of the last block's own
+   content, so the cursor stays visually glued to the last character as the
+   answer streams in, matching the reference design in
+   docs/Enterprise RAG Knowledge Assistant.html. */
+.markdown-body[data-streaming="true"] > :last-child::after {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 17px;
+  margin-left: 2px;
+  vertical-align: -3px;
+  background: var(--primary);
   animation: blink-cursor 1s step-end infinite;
 }
 

@@ -25,9 +25,10 @@ test.describe("chat", () => {
 
     // Wait for the stream to resolve.
     await page.waitForSelector("text=Searching knowledge base…", { state: "hidden", timeout: 120_000 });
-    await page.waitForFunction(() => !document.querySelector('[class*="animate-blink-cursor"]'), {
-      timeout: 60_000,
-    });
+    await page.waitForFunction(
+      () => !document.querySelector('.markdown-body[data-streaming="true"]'),
+      { timeout: 60_000 }
+    );
 
     // The assistant bubble rendered actual markdown (a <p> from the renderer),
     // not raw text.
@@ -47,9 +48,10 @@ test.describe("chat", () => {
     await page.locator("textarea").fill("What is the password policy?");
     await page.keyboard.press("Enter");
     await page.waitForSelector("text=Searching knowledge base", { state: "hidden", timeout: 120_000 });
-    await page.waitForFunction(() => !document.querySelector('[class*="animate-blink-cursor"]'), {
-      timeout: 60_000,
-    });
+    await page.waitForFunction(
+      () => !document.querySelector('.markdown-body[data-streaming="true"]'),
+      { timeout: 60_000 }
+    );
 
     const lastBubble = page.locator('[class*="group/message"]').last();
     await lastBubble.hover();

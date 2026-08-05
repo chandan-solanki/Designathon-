@@ -17,8 +17,8 @@ router = APIRouter(prefix="/search", tags=["search"])
 
 
 class SearchRequest(BaseModel):
-    query: str = Field(min_length=1)
-    top_k: int | None = Field(default=None, gt=0)
+    query: str = Field(min_length=1, max_length=2000)
+    top_k: int | None = Field(default=None, gt=0, le=100)
 
 
 class SearchResultResponse(BaseModel):
