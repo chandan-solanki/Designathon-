@@ -1,5 +1,7 @@
+import { m } from "framer-motion";
 import { useMemo } from "react";
 
+import { DURATION, EASE_OUT } from "@/lib/motion";
 import { DEMO_PERSONAS } from "@/types/auth";
 import type { AuditEntry } from "@/types/audit";
 
@@ -37,7 +39,12 @@ export function ActiveUsersCard({ entries }: { entries: AuditEntry[] }) {
             </span>
           </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-            <div className="h-full rounded-full bg-chart-2" style={{ width: `${(count / maxCount) * 100}%` }} />
+            <m.div
+              className="h-full rounded-full bg-chart-2"
+              initial={{ width: 0 }}
+              animate={{ width: `${(count / maxCount) * 100}%` }}
+              transition={{ duration: DURATION.slow, ease: EASE_OUT }}
+            />
           </div>
         </div>
       ))}

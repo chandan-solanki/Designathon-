@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useInvalidateChatSessions } from "@/hooks/use-chat-sessions";
+import { setChatStreaming } from "@/lib/streaming-status";
 import { getStreamingSpeedMultiplier } from "@/lib/user-settings";
 import { streamChat } from "@/services/chat-service";
 import type { ChatMessage, Citation, MessageRole } from "@/types/chat";
@@ -41,7 +42,13 @@ export function useChatStream(initialSessionId?: string) {
 
   // Cut off mid-reveal (route change, unmount) rather than let a stray
   // setTimeout keep firing setState against a hook instance nobody reads.
-  useEffect(() => () => stopRevealRef.current?.(), []);
+  // Also clears the cross-component streaming flag (lib/streaming-status.ts)
+  // so PageTransition doesn't get stuck skipping its animation forever if
+  // the user navigates away mid-stream.
+  useEffect(() => () => {
+    stopRevealRef.current?.();
+    setChatStreaming(false);
+  }, []);
 
   const loadHistory = useCallback((history: ChatMessage[]) => {
     setMessages(
@@ -90,6 +97,7 @@ export function useChatStream(initialSessionId?: string) {
         },
       ]);
       setIsStreaming(true);
+      setChatStreaming(true);
 
       let pendingText = "";
       let pendingCitations: Citation[] = [];
@@ -125,6 +133,7 @@ export function useChatStream(initialSessionId?: string) {
         );
         if (mintedSessionId) setSessionId(mintedSessionId);
         setIsStreaming(false);
+        setChatStreaming(false);
         if (wasNewSession && mintedSessionId) invalidateSessions();
       }
 

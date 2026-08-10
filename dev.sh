@@ -7,8 +7,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOG_DIR="$SCRIPT_DIR/.dev-logs"
 mkdir -p "$LOG_DIR"
 
-BACKEND_PORT=8000
-FRONTEND_PORT=3000
+# Overridable so a port clash can be worked around without editing this file:
+#   BACKEND_PORT=8001 ./dev.sh
+# If you change it, change BACKEND_API_URL in frontend/.env.local to match --
+# the Next.js proxy reads that, not this, and a mismatch surfaces only as
+# ECONNREFUSED on every /api/* call.
+BACKEND_PORT="${BACKEND_PORT:-8000}"
+FRONTEND_PORT="${FRONTEND_PORT:-3000}"
 
 # npm/uv spawn child processes (node, python) that don't reliably die with
 # the wrapper's own PID on Windows, so shutdown also frees ports directly

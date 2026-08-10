@@ -227,6 +227,24 @@
   }
 }
 
+/* Covers every CSS-driven animation/transition added in the motion polish
+   pass (tw-animate-css's animate-in/out, the button tap/hover transitions,
+   skeleton shimmer/pulse, toast progress bar, upload shake, sidebar width) —
+   framer-motion's own `motion`/`m` components are handled separately via
+   <MotionConfig reducedMotion="user"> in app/providers.tsx, which is a JS
+   mechanism this CSS rule can't reach. Together the two give full coverage
+   without needing a per-component reduced-motion check anywhere. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 /* Settings page (app/(app)/settings) — data-font-size / data-compact are set
    on <html> by components/layout/settings-effects.tsx. Percentage font-size
    on <html> scales every rem-based size in the app uniformly; compact mode
@@ -313,6 +331,122 @@ html[data-compact="true"] [data-chat-turns] {
 
 .animate-typing-dot {
   animation: typing-dot 1.2s ease-in-out infinite;
+}
+
+/* First-render stagger for <tr> rows (documents/audit-log tables) — plain
+   CSS instead of framer-motion here specifically: table rows must be direct
+   <tbody> children, and the shared TableRow/TableBody primitives
+   (components/ui/table.tsx) just spread props onto native tr/tbody, with no
+   motion component wired in — adding that would mean changing a primitive
+   used by every table in the app. A per-row animation-delay driven by a CSS
+   var achieves the same fade+translateY(8px) stagger without touching it.
+   Runs once per row mount only (CSS animations don't replay on re-render,
+   only on actual mount/key-change), matching every other "first render only"
+   stagger in this pass. */
+@keyframes row-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.stagger-row {
+  animation: row-enter 0.2s ease-out both;
+  animation-delay: var(--stagger-delay, 0ms);
+}
+
+/* Skeleton shimmer sweep — a subtle diagonal highlight passing over the
+   existing animate-pulse base, used where content is expected imminently
+   (search results) rather than the plain pulse used for open-ended loads
+   elsewhere. Kept as a CSS background-position animation (not a framer-motion
+   component) since it needs to tile seamlessly across arbitrary skeleton
+   widths, which a fixed-distance JS animation can't do without measuring. */
+@keyframes skeleton-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background-image: linear-gradient(
+    100deg,
+    transparent 35%,
+    color-mix(in oklch, var(--foreground) 8%, transparent) 50%,
+    transparent 65%
+  );
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.8s ease-in-out infinite;
+}
+
+/* Upload dropzone failure feedback — a short, gentle horizontal shake,
+   triggered by toggling .shake-once on (see components/documents/upload-dialog.tsx);
+   animation-fill-mode isn't "forwards" since the shake should just settle back
+   to rest, not end displaced. */
+@keyframes shake-once {
+  10%,
+  90% {
+    transform: translateX(-1px);
+  }
+  20%,
+  80% {
+    transform: translateX(2px);
+  }
+  30%,
+  50%,
+  70% {
+    transform: translateX(-3px);
+  }
+  40%,
+  60% {
+    transform: translateX(3px);
+  }
+}
+
+.shake-once {
+  animation: shake-once 0.4s ease-in-out;
+}
+
+/* Toast auto-dismiss progress bar — sonner (components/ui/sonner.tsx) has no
+   built-in visual timer, so this adds one as a ::after sweep matching
+   sonner's own default 4000ms duration (never overridden anywhere in this
+   app — see Toaster's call site in app/providers.tsx). Paused on hover to
+   match sonner's own built-in pause-on-hover dismiss-timer behavior, so the
+   bar and the actual dismiss timing stay visually in sync. */
+@keyframes toast-progress {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.cn-toast {
+  position: relative;
+  overflow: hidden;
+}
+
+.cn-toast::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  width: 100%;
+  background: color-mix(in oklch, var(--foreground) 25%, transparent);
+  transform-origin: left;
+  animation: toast-progress 4000ms linear forwards;
+}
+
+.cn-toast:hover::after {
+  animation-play-state: paused;
 }
 
 /* Chat message markdown (components/chat/markdown-renderer.tsx). The

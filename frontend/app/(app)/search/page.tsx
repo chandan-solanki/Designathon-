@@ -1,5 +1,6 @@
 "use client";
 
+import { m } from "framer-motion";
 import { SearchIcon, SearchXIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
@@ -20,6 +21,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/use-auth";
 import { useDocuments } from "@/hooks/use-documents";
 import { useSearch } from "@/hooks/use-search";
+import { staggerContainer, staggerItem } from "@/lib/motion";
 import {
   clearRecentSearches,
   getRecentSearches,
@@ -230,7 +232,9 @@ export default function SearchPage() {
 
       <div className="flex flex-col gap-3">
         {searchMutation.isPending &&
-          Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-24 w-full rounded-xl" />)}
+          Array.from({ length: 3 }).map((_, i) => (
+            <Skeleton key={i} shimmer className="h-24 w-full rounded-xl" />
+          ))}
 
         {searchMutation.isError && (
           <ErrorState error={searchMutation.error} onRetry={() => runSearch(submittedQuery, Number(topK))} />
@@ -250,14 +254,17 @@ export default function SearchPage() {
           <EmptyState icon={SearchXIcon} title="No results match the current filters" />
         )}
 
-        {sortedResults.map((result) => (
-          <ChunkCard
-            key={result.chunk_id}
-            result={result}
-            filename={filenameByDocId.get(result.document_id) ?? result.document_id}
-            query={submittedQuery}
-          />
-        ))}
+        <m.div variants={staggerContainer} initial="hidden" animate="visible" className="flex flex-col gap-3">
+          {sortedResults.map((result) => (
+            <m.div key={result.chunk_id} variants={staggerItem}>
+              <ChunkCard
+                result={result}
+                filename={filenameByDocId.get(result.document_id) ?? result.document_id}
+                query={submittedQuery}
+              />
+            </m.div>
+          ))}
+        </m.div>
       </div>
     </div>
   );

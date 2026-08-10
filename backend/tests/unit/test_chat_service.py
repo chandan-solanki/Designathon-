@@ -109,8 +109,13 @@ class FakeAuditLogRepository(AuditLogRepository):
     async def append(self, entry: AuditEntry) -> None:
         self.entries.append(entry)
 
-    async def list(self, user_id: str | None = None, limit: int = 100) -> list[AuditEntry]:
+    async def list(
+        self, user_id: str | None = None, limit: int = 100, offset: int = 0
+    ) -> list[AuditEntry]:
         return self.entries
+
+    async def count(self, user_id: str | None = None) -> int:
+        return len(self.entries)
 
 
 def _result(chunk_id: str = "c1", score: float = 0.9) -> SearchResult:

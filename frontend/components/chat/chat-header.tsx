@@ -97,7 +97,7 @@ export function ChatHeader({
   return (
     <div
       data-testid="chat-header"
-      className="flex min-h-[52px] items-center gap-3 border-b border-border px-4.5 py-2.5 sm:px-6"
+      className="flex min-h-13 items-center gap-3 border-b border-border px-4.5 py-2.5 sm:px-6"
     >
       <div className="min-w-0 flex-1">
         {editing ? (
@@ -168,7 +168,9 @@ export function ChatHeader({
             <span className="font-mono text-[11px] text-muted-foreground">session {sessionId.slice(0, 8)}</span>
           )}
           <span
-            className="flex items-center gap-1.5 border border-border px-2 py-1 text-[11.5px] text-muted-foreground"
+            // rounded-full: this was the only square-cornered pill in the app,
+            // against rounded chips everywhere else (dashboard header, badges).
+            className="flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-[11px] text-muted-foreground"
             title={health.healthy ? "Backend reachable, providers configured" : health.data?.detail ?? undefined}
           >
             <span
@@ -177,7 +179,7 @@ export function ChatHeader({
                 health.healthy ? "animate-pulse bg-success" : "bg-destructive"
               )}
             />
-            ollama · chroma
+            azure openai · ai search
           </span>
         </div>
       </div>

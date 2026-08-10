@@ -70,7 +70,10 @@ export function CitationFooter({ citations, messageId }: { citations: Citation[]
             key={group.documentId}
             id={citationElementId(messageId, group.entries[0].index)}
             data-citation-row
-            className="flex items-center gap-3 rounded-lg border border-border p-3 transition-all duration-150 hover:border-primary/30 hover:shadow-[0_2px_10px_rgba(0,0,0,0.06)]"
+            // The hover used to be a hardcoded rgba(0,0,0,.06) drop shadow,
+            // which is invisible against a dark background — a black shadow on
+            // a near-black surface. A tinted fill reads on both grounds.
+            className="flex items-center gap-3 rounded-lg border border-border p-3 transition-colors duration-150 hover:border-primary/40 hover:bg-primary/5"
           >
             {/* Every citation number gets an #id an inline "[n]" marker can
                 jump to (see rehype-citation-links.ts), but a grouped row is

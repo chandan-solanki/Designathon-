@@ -1,5 +1,6 @@
 "use client";
 
+import { m } from "framer-motion";
 import {
   FileTextIcon,
   LayoutDashboardIcon,
@@ -17,6 +18,7 @@ import { Input } from "@/components/ui/input";
 import { useAuth } from "@/hooks/use-auth";
 import { useChatSessions } from "@/hooks/use-chat-sessions";
 import { mergeConversationList } from "@/lib/conversation-overlay";
+import { DURATION, EASE_OUT } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { isAdmin } from "@/types/auth";
 
@@ -136,7 +138,13 @@ export function CommandPalette() {
             className="border-none shadow-none focus-visible:ring-0"
           />
         </div>
-        <div className="max-h-80 overflow-y-auto p-1.5">
+        <m.div
+          key={query}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: DURATION.fast }}
+          className="max-h-80 overflow-y-auto p-1.5"
+        >
           {filtered.length === 0 && (
             <p className="px-3 py-6 text-center text-sm text-muted-foreground">No matches.</p>
           )}
@@ -147,16 +155,23 @@ export function CommandPalette() {
               onClick={() => runAction(action)}
               onMouseEnter={() => setActiveIndex(i)}
               className={cn(
-                "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors",
-                i === activeIndex ? "bg-primary/10 text-primary" : "text-foreground hover:bg-muted"
+                "relative flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors",
+                i === activeIndex ? "text-primary" : "text-foreground hover:bg-muted"
               )}
             >
-              <action.icon className="size-4 shrink-0" />
-              <span className="min-w-0 flex-1 truncate">{action.label}</span>
-              {action.hint && <span className="shrink-0 text-xs text-muted-foreground">{action.hint}</span>}
+              {i === activeIndex && (
+                <m.div
+                  layoutId="cmdk-active-pill"
+                  className="absolute inset-0 rounded-lg bg-primary/10"
+                  transition={{ duration: DURATION.fast, ease: EASE_OUT }}
+                />
+              )}
+              <action.icon className="relative z-10 size-4 shrink-0" />
+              <span className="relative z-10 min-w-0 flex-1 truncate">{action.label}</span>
+              {action.hint && <span className="relative z-10 shrink-0 text-xs text-muted-foreground">{action.hint}</span>}
             </button>
           ))}
-        </div>
+        </m.div>
       </DialogContent>
     </Dialog>
   );

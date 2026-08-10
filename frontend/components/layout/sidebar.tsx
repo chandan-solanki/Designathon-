@@ -1,6 +1,7 @@
 "use client";
 
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { AnimatePresence, m } from "framer-motion";
 import {
   FileTextIcon,
   LayoutDashboardIcon,
@@ -19,6 +20,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+
+import { DURATION, EASE_OUT } from "@/lib/motion";
 
 import { ConversationRow } from "@/components/chat/conversation-row";
 import {
@@ -220,12 +223,17 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
     >
       <div className={cn("flex h-14 items-center gap-2 px-4", effectiveCollapsed && "justify-center px-2")}>
         {!effectiveCollapsed && (
-          <>
+          <m.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: DURATION.fast, ease: EASE_OUT }}
+            className="flex flex-1 items-center gap-2"
+          >
             <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
               <SparklesIcon className="size-3.5" />
             </div>
             <span className="flex-1 truncate font-heading text-[15px] font-bold">Knowledge Assistant</span>
-          </>
+          </m.div>
         )}
         {!mobile && (
           <Tooltip>
@@ -233,7 +241,31 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
               render={<Button variant="ghost" size="icon-sm" onClick={() => setCollapsed((c) => !c)} />}
               aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             >
-              {collapsed ? <PanelLeftOpenIcon className="size-4" /> : <PanelLeftCloseIcon className="size-4" />}
+              <AnimatePresence mode="wait" initial={false}>
+                {collapsed ? (
+                  <m.span
+                    key="open"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: DURATION.fast }}
+                    className="flex"
+                  >
+                    <PanelLeftOpenIcon className="size-4" />
+                  </m.span>
+                ) : (
+                  <m.span
+                    key="close"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: DURATION.fast }}
+                    className="flex"
+                  >
+                    <PanelLeftCloseIcon className="size-4" />
+                  </m.span>
+                )}
+              </AnimatePresence>
             </TooltipTrigger>
             <TooltipContent side="right">{collapsed ? "Expand sidebar" : "Collapse sidebar"}</TooltipContent>
           </Tooltip>
@@ -267,19 +299,32 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
         {visibleNavItems.map(({ href, label, icon: Icon, prefetch }) => {
           const active = href === "/chat" ? pathname.startsWith("/chat") : pathname === href;
           const linkClassName = cn(
-            "flex items-center gap-2.5 rounded-lg text-nav-item transition-colors",
+            "relative flex items-center gap-2.5 rounded-lg text-nav-item transition-colors",
             effectiveCollapsed ? "size-9 justify-center" : "px-3 py-2",
             active
-              ? "bg-primary/10 text-primary"
+              ? "text-primary"
               : "text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
           );
           const hoverProps = prefetch === "documents" ? { onMouseEnter: prefetchDocuments, onFocus: prefetchDocuments } : {};
+          // Shared layoutId — only the currently-active item renders this,
+          // so switching pages slides the same pill between rows instead of
+          // an instant class-swap. visibleNavItems is small and static (not
+          // virtualized), which is what makes a cross-item shared-layout
+          // animation safe here.
+          const indicator = active && (
+            <m.div
+              layoutId="nav-active-pill"
+              className="absolute inset-0 rounded-lg bg-primary/10"
+              transition={{ duration: DURATION.base, ease: EASE_OUT }}
+            />
+          );
 
           if (effectiveCollapsed) {
             return (
               <Tooltip key={href}>
                 <TooltipTrigger render={<Link href={href} {...hoverProps} />} className={linkClassName}>
-                  <Icon className="size-4 shrink-0" />
+                  {indicator}
+                  <Icon className="relative z-10 size-4 shrink-0" />
                 </TooltipTrigger>
                 <TooltipContent side="right">{label}</TooltipContent>
               </Tooltip>
@@ -288,8 +333,9 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
 
           return (
             <Link key={href} href={href} className={linkClassName} onClick={onNavigate} {...hoverProps}>
-              <Icon className="size-4 shrink-0" />
-              {label}
+              {indicator}
+              <Icon className="relative z-10 size-4 shrink-0" />
+              <span className="relative z-10">{label}</span>
             </Link>
           );
         })}

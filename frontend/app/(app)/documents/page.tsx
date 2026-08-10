@@ -309,11 +309,16 @@ export default function DocumentsPage() {
                     </TableRow>
                   )}
 
-                  {pageItems.map((doc) => {
+                  {pageItems.map((doc, i) => {
                     const size = getDocumentSize(doc.id);
                     const isDuplicateName = duplicateFilenames.has(normalizedFilename(doc.filename));
                     return (
-                      <TableRow key={doc.id} data-state={selected.has(doc.id) ? "selected" : undefined}>
+                      <TableRow
+                        key={doc.id}
+                        data-state={selected.has(doc.id) ? "selected" : undefined}
+                        className="stagger-row"
+                        style={{ "--stagger-delay": `${i * 40}ms` } as React.CSSProperties}
+                      >
                         <TableCell>
                           <Checkbox
                             checked={selected.has(doc.id)}

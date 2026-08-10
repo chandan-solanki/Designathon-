@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.domain.interfaces.audit_log_repository import AuditLogRepository
@@ -18,13 +18,26 @@ class SqliteAuditLogRepository(AuditLogRepository):
         async with self._sessionmaker() as session, session.begin():
             session.add(_to_orm(entry))
 
-    async def list(self, user_id: str | None = None, limit: int = 100) -> list[AuditEntry]:
+    async def list(
+        self, user_id: str | None = None, limit: int = 100, offset: int = 0
+    ) -> list[AuditEntry]:
         async with self._sessionmaker() as session:
-            stmt = select(AuditLogORM).order_by(AuditLogORM.timestamp.desc()).limit(limit)
+            stmt = select(AuditLogORM).order_by(AuditLogORM.timestamp.desc())
             if user_id is not None:
                 stmt = stmt.where(AuditLogORM.user_id == user_id)
+            # Applied after the filter so OFFSET counts matching rows, not all
+            # rows — SQLAlchemy builds the statement lazily, but the ordering
+            # of these calls is what the emitted SQL means.
+            stmt = stmt.limit(limit).offset(offset)
             rows = (await session.execute(stmt)).scalars().all()
         return [_to_domain(row) for row in rows]
+
+    async def count(self, user_id: str | None = None) -> int:
+        async with self._sessionmaker() as session:
+            stmt = select(func.count()).select_from(AuditLogORM)
+            if user_id is not None:
+                stmt = stmt.where(AuditLogORM.user_id == user_id)
+            return (await session.execute(stmt)).scalar_one()
 
 
 def _to_orm(entry: AuditEntry) -> AuditLogORM:

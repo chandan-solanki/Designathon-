@@ -65,6 +65,21 @@ class VectorSearchError(ProviderError):
     """A VectorSearchService implementation failed to index or query."""
 
 
+class StorageProviderError(ProviderError):
+    """A StorageService implementation failed to upload, download, or
+    delete a file. Added for AzureBlobStorageService (roadmap Sprint 15
+    §2) — LocalFilesystemStorageService has no provider API to fail
+    against (plain filesystem calls), so this had no local-phase use
+    until now."""
+
+
+class DocumentIntelligenceError(ProviderError):
+    """A DocumentParserService implementation failed to parse a document.
+    Added for AzureDocumentIntelligenceService (roadmap Sprint 15 §3) —
+    LocalPdfParserService's pypdf/python-docx failures were never wrapped
+    (no local-phase use until now)."""
+
+
 class LLMGenerationError(ProviderError):
     """An LLMService implementation failed to generate a completion."""
 

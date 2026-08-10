@@ -1,5 +1,7 @@
+import { m } from "framer-motion";
 import { useMemo } from "react";
 
+import { DURATION, EASE_OUT } from "@/lib/motion";
 import type { AuditEntry } from "@/types/audit";
 
 const TOP_N = 5;
@@ -43,7 +45,12 @@ export function TopQueriesCard({ entries }: { entries: AuditEntry[] }) {
             <span className="shrink-0 font-mono text-xs text-muted-foreground">{count}</span>
           </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-            <div className="h-full rounded-full bg-primary" style={{ width: `${(count / maxCount) * 100}%` }} />
+            <m.div
+              className="h-full rounded-full bg-primary"
+              initial={{ width: 0 }}
+              animate={{ width: `${(count / maxCount) * 100}%` }}
+              transition={{ duration: DURATION.slow, ease: EASE_OUT }}
+            />
           </div>
         </div>
       ))}

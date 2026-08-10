@@ -1,269 +1,383 @@
-# Enterprise RAG Knowledge Assistant — Architecture
+# Architecture
 
-> Status: greenfield / planning stage. No application code exists yet. This document is the
-> canonical, human-readable architecture reference; `.claude/CLAUDE.md` carries the condensed
-> version that Claude Code loads automatically each session. If the two ever drift, treat this
-> file plus the original build plan (`so-i-want-to-ticklish-bunny.md`, repo root) as source of
-> truth and update `.claude/CLAUDE.md` to match.
+How the backend is structured, why, and where every major piece lives.
 
-## 1. Project Summary
+> This document describes the **implemented** system. An earlier version of this file described a
+> pre-implementation plan (RAG logic living in Next.js Route Handlers, Azure-first from day one)
+> that the build deliberately inverted. That original plan is preserved at
+> `so-i-want-to-ticklish-bunny.md` in the repository root; see [ROADMAP.md](ROADMAP.md) §1 for why
+> the design changed.
 
-An enterprise RAG (Retrieval-Augmented Generation) platform built for a hackathon. It ingests
-structured and unstructured organizational content (documents, policies, knowledge repos),
-extracts and indexes knowledge, and lets employees ask questions in a conversational chat UI and
-get cited, trustworthy answers — with access enforced per-user so people only ever see answers
-sourced from documents they're allowed to view.
+![Architecture](diagrams/architecture.png)
+*Source: [`diagrams/architecture.drawio`](diagrams/architecture.drawio)*
 
-The hackathon brief specifically calls for an "Enterprise RAG Knowledge Assistant with Document
-Intelligence": ingest scattered content, extract knowledge, support conversational semantic
-search, generate cited answers, and enforce knowledge governance. Azure was chosen as the target
-cloud because the brief's own language maps directly onto real, purpose-built Azure services —
-Azure OpenAI + Azure AI Search + Azure AI Document Intelligence cover ingestion, semantic search,
-RAG, citations, and governance largely with managed services rather than hand-rolled infra, which
-matters under hackathon time pressure.
+---
 
-## 2. Architecture Diagram
+## 1. The organizing idea
+
+The project has one architectural commitment: **the domain layer must not know what
+infrastructure it is running on.** Everything else follows from that.
+
+Concretely, `IngestionService`, `SearchService` and `ChatService` never mention Ollama, OpenAI,
+Azure, Chroma, SQLite or Cosmos. They depend on nine abstract interfaces. Two complete sets of
+adapters implement those interfaces — one local, one Azure — and a composition root picks one
+adapter per interface at startup based on environment variables.
+
+The payoff is concrete rather than theoretical:
+
+- The entire system runs offline on a laptop with no cloud account, which is how it was developed.
+- Moving onto Azure is an `.env` change, not a rewrite — and it can be done one capability at a
+  time (Azure OpenAI for embeddings while still using local Chroma, for example).
+- The domain layer is unit-testable without mocking an SDK, because the seams are ordinary Python
+  abstract base classes.
+
+A unit test (`tests/unit/test_domain_import_boundary.py`) asserts that `app/domain` imports nothing
+outside the standard library except an explicit allowlist — `pydantic` and `tiktoken` — so the
+boundary cannot erode silently. (tiktoken is allowed because token counting is a domain rule:
+`ChunkingService` sizes chunks and `ChatService` trims history by tokens, and neither varies by
+provider.)
+
+## 2. Layers
 
 ```
-                        ┌─────────────────────────┐
-                        │   Frontend (Next.js)     │
-                        │  Chat UI + doc upload    │
-                        │  Azure Static Web Apps    │
-                        │  Route Handlers:          │
-                        │  - /chat  - /auth          │
-                        │  (call Azure OpenAI/Search/│
-                        │   Entra ID SDKs directly,  │
-                        │   no backend hop)          │
-                        └───┬──────────────────┬────┘
-              (doc upload)  │                  │ (direct SDK calls
-                            │                  │  for /chat, /auth)
-                        ┌───▼──────────────────┼────────────────┐
-                        │  Backend API (FastAPI)│                │
-                        │  Azure Container Apps  │                │
-                        │  - /ingest  - /admin    │                │
-                        └──┬─────────┬─────────┬┘                │
-             ┌─────────────┘         │         └──────────┐      │
-             ▼                       ▼                    ▼      ▼
- ┌────────────────────┐  ┌────────────────────┐  ┌──────────────────────┐
- │ Azure AI Document   │  │ Azure OpenAI        │  │ Azure AI Search       │
- │ Intelligence        │  │ - embeddings        │  │ (vector + hybrid +    │
- │ (parse PDFs/docx/   │  │ - GPT-4o / mini     │  │ semantic ranker,      │
- │ scans → text+tables)│  │   chat completion   │  │ security-trimmed)     │
- └──────────┬──────────┘  └─────────────────────┘  └──────────┬───────────┘
-            │                                                  ▲
-            ▼                                                  │ index
- ┌────────────────────┐        chunk + embed        ┌─────────┴──────────┐
- │ Azure Blob Storage  │───────────────────────────▶│  Ingestion Worker    │
- │ (raw source docs)   │                             │  (chunk/embed/tag)  │
- └────────────────────┘                             └─────────────────────┘
-
- ┌────────────────────┐    ┌──────────────────────┐   ┌────────────────────┐
- │ Azure Cosmos DB      │    │ Azure Entra ID (AAD)  │   │ App Insights        │
- │ chat history, doc     │  │ auth + user roles/     │   │ logging, usage       │
- │ metadata, audit log  │    │ ACL groups for docs   │   │ dashboards           │
- └────────────────────┘    └──────────────────────┘   └────────────────────┘
+app/api/       ← HTTP concerns only: routing, auth dependency, error mapping, middleware
+app/domain/    ← Business rules. Models, interfaces (ports), services. No SDK imports.
+app/providers/ ← Adapters. local/ and azure/ implementations of the ports.
+app/core/      ← Composition root and cross-cutting: settings, container, security, logging.
 ```
 
-**Why split Next.js/Python this way:** `/chat` and `/auth` are short-lived request/response calls
-with mature JS SDKs, so routing them through Next.js API routes removes a network hop and a whole
-service to deploy/monitor. `/ingest` involves Document Intelligence parsing plus chunking/embedding
-over potentially large documents — a longer-running batch job that's a poor fit for serverless
-route timeouts — so it stays on a dedicated Python service that can run as long as it needs to.
+Dependency direction is inward: `api → domain`, `providers → domain`, `core → providers + domain`.
+Nothing in `domain` imports from `api`, `providers` or `core`.
 
-## 3. Component Choices & Why
+### API layer — `app/api/`
 
-| Concern | Choice | Why |
-|---|---|---|
-| LLM (generation) | Azure OpenAI GPT-4o-mini (fallback GPT-4o for hard queries) | Fast/cheap for most Q&A, upgrade path for complex reasoning |
-| Embeddings | Azure OpenAI `text-embedding-3-small` | Cheap, good enough quality, same API surface as chat |
-| Document parsing | Azure AI Document Intelligence (prebuilt-layout/read) | Handles PDFs, Word, scans, tables — matches brief's "Document Intelligence" capability directly |
-| Vector store | Azure AI Search | Native hybrid search (vector + BM25 + semantic reranker) and built-in **security trimming** (filter results by user's allowed groups) — solves "knowledge governance" almost for free |
-| Raw file storage | Azure Blob Storage | Standard, cheap, integrates with Document Intelligence input |
-| Metadata/chat/audit | Azure Cosmos DB (NoSQL API) | Serverless, flexible schema for chat sessions + doc ACL tags + audit trail |
-| Auth | Azure Entra ID (MSAL) | Enterprise SSO story fits the "enterprise" framing, and group membership feeds directly into Search security trimming |
-| Backend | Python FastAPI (async) | Best ecosystem for RAG orchestration, async streaming, Azure SDKs |
-| Frontend | Next.js + Tailwind, simple chat UI with streaming | Fastest to build a clean demo; simple web chat UI |
-| Backend hosting | Azure Container Apps | Fast to deploy, autoscale, works well with FastAPI + Docker |
-| Frontend hosting | Azure Static Web Apps | Free tier, trivial CI/CD from a repo |
-| Secrets | Azure Key Vault | Keep API keys out of code/config |
-| Monitoring | Application Insights | Query volume, latency, error tracking for demo credibility |
+| File | Responsibility |
+| --- | --- |
+| `v1/health.py` | Liveness plus provider-wiring status |
+| `v1/auth.py` | Developer login |
+| `v1/documents.py` | Upload, list, get, delete, reindex |
+| `v1/admin.py` | Audit log listing |
+| `v1/search.py` | Retrieval-only search |
+| `v1/chat.py` | Chat turn and SSE response, session and message listing |
+| `deps.py` | FastAPI dependency providers that assemble domain services |
+| `error_handlers.py` | Exception → HTTP status → JSON envelope |
 
-## 4. Core Pipelines
+Routers translate HTTP to domain calls and back. They do not implement business rules. Where a
+condition has a domain exception (a missing document, an unowned conversation), the router raises
+the domain exception and lets `error_handlers.py` map it, rather than constructing an
+`HTTPException` locally — so the mapping lives in one place.
 
-### 4.1 Ingestion pipeline
+### Domain layer — `app/domain/`
 
-1. User/admin uploads a document via the frontend → stored in Blob Storage.
-2. Backend triggers Document Intelligence to extract text, tables, and layout structure
-   (preserves headers/sections — important for citation accuracy).
-3. Chunk the extracted content (~500–800 tokens, ~100 token overlap), splitting on
-   section/heading boundaries where possible rather than arbitrary token cutoffs.
-4. Generate embeddings per chunk via Azure OpenAI.
-5. Push chunks + embeddings + metadata (source filename, page/section, doc ACL tags, upload
-   timestamp) into an Azure AI Search index.
+**Models** (`models/`) are pydantic classes describing the logical schema: `Document`,
+`DocumentStatus`, `ParsedDocument`/`ParsedTextBlock`, `Chunk`/`EmbeddedChunk`, `SearchResult`,
+`SecurityFilter`, `Citation`, `ChatSession`, `ChatMessage`, `ChatAnswer`, `Message`,
+`MessageRole`, `AuditEntry`, `UserContext`, `MockUser`.
 
-Ingestion is deliberately a Python FastAPI batch job (`/ingest`), not a Next.js route, because
-Document Intelligence parsing + chunking + embedding is longer-running than serverless route
-timeouts comfortably allow.
+**Interfaces** (`interfaces/`) are the ports — see §4.
 
-### 4.2 Retrieval + answer generation ("RAG implementation")
+**Services** (`services/`) hold the business rules — see §5.
 
-Implemented entirely in the Next.js `/chat` Route Handler, calling Azure OpenAI/Search SDKs
-directly — no FastAPI hop.
+**Exceptions** (`exceptions.py`) are a plain `Exception` hierarchy with no framework dependency,
+which is what lets domain code and providers raise them without breaking the import boundary.
 
-1. User sends a message; `/chat` loads recent chat history from Cosmos DB for context.
-2. LLM rewrites the query into a standalone question using chat history, so follow-ups like
-   "what about last year?" resolve correctly.
-3. Hybrid search against Azure AI Search: vector similarity + keyword + semantic reranking,
-   filtered by the user's Entra ID group claims (security trimming — users only ever retrieve
-   chunks from documents they're allowed to see). Filter construction (group claims → OData
-   filter) lives in one shared, exported function rather than being inlined in the route handler,
-   so any future consumer of search results (admin preview tool, bot front-end) reuses it instead
-   of reimplementing it.
-4. If the top result's semantic reranker score is below a fixed threshold, skip generation and
-   return the fixed fallback message ("not found in knowledge base"). Otherwise, top-k chunks are
-   assembled into a prompt with explicit instructions to answer only from provided context and to
-   cite sources inline (e.g., `[1]`, `[2]`), numbered in the order chunks are injected into the
-   prompt.
-5. GPT-4o-mini streams the answer back to the frontend via SSE; before rendering, validate that
-   every `[n]` citation in the output has a corresponding footer entry (drop or flag any that
-   don't, to prevent fabricated citation numbers). Citations map to a footer list with document
-   name + section/page (and a link back to the source in Blob Storage where possible).
-6. Log the query, retrieved chunk IDs, and answer to Cosmos DB (audit trail — also useful later
-   for a "gaps in knowledge base" analytics view).
+```
+RAGError
+├── NotFoundError
+│   ├── DocumentNotFoundError
+│   └── ConversationNotFoundError
+├── UnauthorizedDocumentAccessError      (defined; not raised anywhere — see SECURITY.md)
+├── ProviderError
+│   ├── EmbeddingProviderError
+│   ├── VectorSearchError
+│   ├── StorageProviderError
+│   ├── DocumentIntelligenceError
+│   ├── LLMGenerationError
+│   └── ProviderUnavailableError
+└── ConfigurationError
+```
 
-### 4.3 Knowledge governance
+Provider-specific errors subclass the matching domain type — `AzureAISearchServiceError` extends
+`VectorSearchError`, `OllamaLLMServiceError` extends `LLMGenerationError` — so a new provider is
+mapped to the right HTTP status automatically, with no change to `error_handlers.py`.
 
-- Document ACL tags (e.g., department, sensitivity level) are set explicitly by an admin/uploader
-  through the admin UI at upload time — not inferred from folder path or file metadata. This is a
-  security control: silent mistagging from folder-derived tags would mean silently wrong access
-  control, whereas a required manual tag step fails visibly (upload blocked until tagged) rather
-  than invisibly.
-- Azure AI Search filter expression is built from the authenticated user's Entra ID group
-  membership on every query — this is what makes access "secure enterprise-wide" rather than a
-  shared index everyone can query. There is no "query without a user context" code path.
-- Admin view: list ingested docs, re-index/delete, see who queried what (audit log).
+### Providers — `app/providers/`
 
-## 5. Repo Layout
+`local/` and `azure/` each contain one adapter per port. Adapters are the only place SDK types
+appear. Each translates provider-native failures into the matching domain exception.
 
-All folders below are currently **empty placeholders** — nothing has been implemented yet.
+### Core — `app/core/`
 
-- `backend/` — FastAPI app scoped to `/ingest` + `/admin` only (`app/routers`, `app/services`,
-  `app/core` subfolders already scaffolded).
-- `frontend/` — Next.js chat UI. Also contains the `/chat` and `/auth` API routes, which call
-  Azure directly.
-- `infra/` — infra-as-code (Bicep/Terraform) for provisioning Azure resources.
-- `scripts/` — one-off scripts (e.g. standalone ingestion test runner).
-- `sample_docs/` — sample PDFs/docx used to validate the ingestion pipeline end-to-end.
-- `docs/` — this document, plus supporting materials (e.g. pitch deck).
+| File | Responsibility |
+| --- | --- |
+| `config.py` | `Settings` (pydantic-settings) and the cached `get_settings()` |
+| `container.py` | `ProviderContainer` and `build_container()` — the composition root |
+| `security.py` | `get_current_user()` — bearer token to `UserContext` |
+| `middleware.py` | `RequestContextMiddleware` — request ID and access log |
+| `logging.py` | JSON log formatter and `configure_logging()` |
+| `keyvault.py` | Optional Key Vault → process environment secret loading |
 
-`.agents/skills/` and `skills-lock.json` are Claude Code tooling artifacts, not part of the RAG
-application architecture.
+## 3. Dependency injection
 
-## 6. Environment Variables (expected once implementation starts)
+Two levels, deliberately separated.
 
-Names only — no values belong in source control. Split by which service consumes them:
+**Level 1 — infrastructure selection, once per process.** `build_container(settings)` reads the
+`PROVIDER_*` switches and returns a `ProviderContainer` dataclass holding one instance per port.
+It is called from `create_app()` and stored on `app.state.container`.
 
-**Next.js** (`/chat`, `/auth`):
-- `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_CHAT_DEPLOYMENT`,
-  `AZURE_OPENAI_EMBEDDING_DEPLOYMENT`
-- `AZURE_SEARCH_ENDPOINT`, `AZURE_SEARCH_API_KEY`, `AZURE_SEARCH_INDEX_NAME` (query-time,
-  read-only)
-- `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` (Entra ID app registration for MSAL)
-- `COSMOS_DB_CONNECTION_STRING`, `COSMOS_DB_DATABASE_NAME` (chat history)
+```python
+@dataclass
+class ProviderContainer:
+    storage: StorageService
+    parser: DocumentParserService
+    embedding: EmbeddingService
+    vector_search: VectorSearchService
+    llm: LLMService
+    identity: IdentityProvider
+    chat_history: ChatHistoryRepository
+    doc_metadata: DocumentMetadataRepository
+    audit_log: AuditLogRepository
+```
 
-**Python backend** (`/ingest`, `/admin`):
-- `AZURE_DOCINTEL_ENDPOINT`, `AZURE_DOCINTEL_API_KEY`
-- `AZURE_STORAGE_CONNECTION_STRING`, `AZURE_STORAGE_CONTAINER_NAME`
-- `AZURE_SEARCH_ENDPOINT`, `AZURE_SEARCH_API_KEY` (write access, for indexing)
-- `COSMOS_DB_CONNECTION_STRING`, `COSMOS_DB_DATABASE_NAME` (doc metadata/audit log)
+If a provider cannot be built — an Azure switch with blank settings — `_build_*` raises
+`ConfigurationError`. `create_app()` catches it, leaves `app.state.container` as `None`, and
+records the message in `app.state.provider_error`. **The process still starts.** `GET /health`
+reports `providers_configured: false` with the reason, and every provider-backed route returns
+`503 ProviderUnavailableError` from `get_container()`. Misconfiguration is therefore diagnosable
+from outside the container rather than appearing as a crash loop.
 
-**Both:** `APPLICATIONINSIGHTS_CONNECTION_STRING`.
+**Level 2 — per-request service assembly.** `app/api/deps.py` composes domain services from the
+container:
 
-Actual values go in Azure Key Vault (prod) and a local `.env` (gitignored) for dev.
+```python
+def get_search_service(container: Annotated[ProviderContainer, Depends(get_container)]) -> SearchService:
+    settings = get_settings()
+    return SearchService(
+        embedding=container.embedding,
+        vector_search=container.vector_search,
+        default_top_k=settings.retrieval_top_k,
+        no_match_threshold=settings.retrieval_no_match_threshold,
+    )
+```
 
-## 7. Build Order
+Stateless pure collaborators (`ChunkingService`, `PromptBuilder`) are `@lru_cache`d so one shared
+instance is reused. It matters most for `ChunkingService`, which builds a tiktoken encoding in its
+constructor; `PromptBuilder` is genuinely free to construct and is cached for consistency.
 
-**Day 1 — Infra + ingestion**
-- Provision Azure resources: OpenAI, AI Search, Blob Storage, Document Intelligence, Cosmos DB,
-  Key Vault.
-- Build ingestion worker: upload → parse → chunk → embed → index. `/ingest` request contract
-  requires ACL tags to be supplied (admin/uploader-selected, not folder-derived) — refuse to
-  index a document without them, even in the script-only Day 1 flow.
-- Define retry/backoff behavior for Document Intelligence timeouts, malformed files, and
-  embedding rate limits, plus a decision on duplicate re-uploads of the same document (replace
-  old chunks vs. version vs. block) — decide while building the worker, not during Day 4
-  edge-case testing.
-- Validate end-to-end with 3–5 sample docs via a script (no UI yet).
-- After ingesting sample docs, run known-answerable and known-unanswerable test queries against
-  Azure AI Search to empirically pick the semantic-reranker score threshold used for no-match
-  detection in `/chat` (Day 2). Hardcode as a named constant; record the chosen value and how it
-  was derived in `.claude/CLAUDE.md`.
+Because everything is constructor-injected, tests override exactly one thing:
 
-**Day 2 — RAG backend + basic chat UI**
-- Next.js `/chat` Route Handler: retrieval + prompt construction + streaming generation (SSE) +
-  citations, calling Azure OpenAI/Search directly. Applies the Day 1 score threshold for no-match
-  fallback, and validates generated `[n]` citations against the actual retrieved-chunk footer
-  before rendering.
-- FastAPI `/ingest` endpoint wired to the Day 1 pipeline, enforcing the required-ACL-tag
-  contract.
-- Next.js chat UI: send message, stream response, render citations. Doc upload UI includes the
-  mandatory tag-selection step (blocks submission until tags are set).
+```python
+app.dependency_overrides[get_container] = lambda: test_container
+```
 
-**Day 3 — Auth, governance, conversational memory**
-- Entra ID login (MSAL) on frontend; Next.js `/auth` Route Handler validates tokens directly (no
-  backend hop).
-- Security trimming filter wired into Search queries using group claims, via the shared
-  filter-construction function introduced in the pipeline design.
-- Chat history persistence in Cosmos DB + query rewriting for follow-ups. Decide the
-  chat-history token budget fed into query-rewrite/generation prompts (e.g., last N turns or a
-  token-budget trim) before shipping this.
-- Admin page: doc list, delete/re-index, basic audit log view.
+## 4. The provider pattern
 
-**Day 4 — Polish + deploy + demo prep**
-- Deploy backend to Container Apps, frontend to Static Web Apps.
-- Application Insights dashboard (query volume, latency).
-- Edge-case testing: unanswerable questions (should say "not found in knowledge base," not
-  hallucinate — verified via the Day 1 score threshold), large PDFs, scanned docs, plus the
-  ingestion failure/retry and duplicate-upload behavior decided on Day 1.
-- Prepare demo script covering: upload → ask question → cited answer → follow-up question →
-  access-denied example (governance) → admin dashboard.
+![Provider abstraction](diagrams/provider-abstraction.png)
+*Source: [`diagrams/provider-abstraction.drawio`](diagrams/provider-abstraction.drawio)*
 
-**Stretch goals (if time remains)**
-- Thumbs up/down feedback on answers, logged for a "knowledge gap" report.
-- Analytics dashboard: most-asked questions, docs with no good matches.
-- Teams/Slack bot front-end via Azure Bot Service, reusing the same `/chat` API.
-- Text-to-SQL or structured-data connector for spreadsheets/DB tables alongside document RAG.
+| Port | Switch | Local adapter | Azure adapter |
+| --- | --- | --- | --- |
+| `StorageService` | `PROVIDER_STORAGE` | `LocalFilesystemStorageService` | `AzureBlobStorageService` |
+| `DocumentParserService` | `PROVIDER_DOCUMENT_PARSER` | `LocalPdfParserService` | `AzureDocumentIntelligenceService` |
+| `EmbeddingService` | `PROVIDER_EMBEDDING` | `OpenAIEmbeddingService` / `OllamaEmbeddingService` | `AzureOpenAIEmbeddingService` |
+| `VectorSearchService` | `PROVIDER_VECTOR_SEARCH` | `ChromaVectorSearchService` | `AzureAISearchService` |
+| `LLMService` | `PROVIDER_LLM` | `OllamaLLMService` (`openai` → `UnimplementedLLMService`) | `AzureOpenAILLMService` |
+| `IdentityProvider` | `PROVIDER_IDENTITY` | `MockIdentityProvider` | `EntraIdentityProvider` |
+| `ChatHistoryRepository` | `PROVIDER_METADATA_DB` | `SqliteChatHistoryRepository` | `CosmosChatHistoryRepository` |
+| `DocumentMetadataRepository` | `PROVIDER_METADATA_DB` | `SqliteDocumentMetadataRepository` | `CosmosDocumentRepository` |
+| `AuditLogRepository` | `PROVIDER_METADATA_DB` | `SqliteAuditLogRepository` | `CosmosAuditLogRepository` |
 
-## 8. Conventions (decided ahead of implementation)
+Notes on the edges of the table:
 
-- **Citations**: inline `[1]`, `[2]` markers in generated answers, mapped to a footer list of
-  `{document name, section/page}`. Never answer without at least one citation unless the model
-  explicitly states the knowledge base has no relevant content.
-- **Grounding rule**: system prompt must instruct the model to answer *only* from retrieved
-  context; if nothing relevant is retrieved, say so rather than falling back to general
-  knowledge.
-- **Chunking**: ~500–800 tokens per chunk, ~100 token overlap, prefer splitting on
-  section/heading boundaries over arbitrary token cutoffs.
-- **Security trimming is mandatory, not optional**: every retrieval query must include the
-  caller's group-membership filter — there is no "query without a user context" code path.
-- **Backend**: async FastAPI throughout the Python ingestion/admin service (Azure SDK calls,
-  OpenAI calls) — avoid blocking calls in request handlers.
-- **Next.js API routes call Azure directly**: `/chat` and `/auth` use Azure SDKs (OpenAI, Search,
-  MSAL) straight from Next.js Route Handlers — no proxying through Python. Use Route Handlers
-  (not Server Actions) for `/chat` so streaming responses work.
-- **No secrets in code or docs**: only variable names are documented here; real values live in
-  Key Vault / local `.env`.
+- The three repositories move together under one switch. They share a connection (one
+  `async_sessionmaker` for SQLite, one `CosmosClient` for Cosmos), so splitting them would mean
+  managing several connections to the same store for no benefit.
+- `PROVIDER_LLM=openai` resolves to `UnimplementedLLMService`, which raises `NotImplementedError`.
+  The switch value is reserved; the adapter was never written because the development environment
+  is deliberately offline. This is a real gap, documented rather than hidden.
+- `PROVIDER_EMBEDDING=openai` **is** implemented — embeddings and chat completions are separate
+  ports, and only the chat one lacks an OpenAI adapter.
 
-## 9. Verification Plan
+### Interface definitions
 
-**Ingestion**: confirm a sample PDF/docx/scanned doc all produce indexed chunks with correct
-metadata (check via a script that queries Azure AI Search directly).
+```python
+class StorageService(ABC):
+    async def upload(self, content: bytes, path: str) -> str: ...   # returns a URI
+    async def download(self, uri: str) -> bytes: ...
+    async def delete(self, uri: str) -> None: ...
 
-**RAG quality**: run a fixed set of test questions with known answers against the sample corpus;
-check citations point to the correct source document/section.
+class DocumentParserService(ABC):
+    async def parse(self, content: bytes, filename: str) -> ParsedDocument: ...
 
-**Governance**: log in as two test users with different group memberships; confirm each only
-retrieves/answers from documents their group is allowed to see.
+class EmbeddingService(ABC):
+    async def embed(self, texts: list[str]) -> list[list[float]]: ...
 
-**End-to-end demo**: full flow (upload → ask → cited answer → follow-up → admin view) run live
-before presenting.
+class VectorSearchService(ABC):
+    async def index(self, chunks: list[EmbeddedChunk]) -> None: ...
+    async def search(self, query_embedding: list[float], acl_filter: SecurityFilter,
+                     top_k: int) -> list[SearchResult]: ...
+    async def delete_by_document(self, document_id: str) -> None: ...
+
+class LLMService(ABC):
+    async def complete(self, messages: list[Message]) -> str: ...
+    def stream_complete(self, messages: list[Message]) -> AsyncIterator[str]: ...
+
+class IdentityProvider(ABC):
+    async def validate_token(self, token: str) -> UserContext: ...
+    async def dev_login(self, user_id: str) -> str: ...
+```
+
+Plus three repositories: `ChatHistoryRepository` (`get_recent`, `save`, `list_sessions`,
+`ensure_session`), `DocumentMetadataRepository` (`save`, `get`, `list`, `update_status`,
+`delete`) and `AuditLogRepository` (`append`, `list`).
+
+Two design points worth calling out:
+
+- **`VectorSearchService.search()` takes the ACL filter as a required parameter.** It is not
+  optional and there is no unfiltered overload. Security trimming cannot be skipped by accident
+  because there is no signature that allows it.
+- **`LLMService.stream_complete()` exists but the chat path does not use it.** `ChatService`
+  calls `complete()` and returns a finished answer; the SSE endpoint replays that string in
+  40-character slices. The reason is citation correctness — see
+  [CHAT_PIPELINE.md](CHAT_PIPELINE.md) §6.
+
+## 5. The services
+
+### `IngestionService`
+
+Owns the document pipeline: store the bytes, persist metadata, then parse → chunk → embed →
+index, advancing `DocumentStatus` at each step. Runs synchronously inside the request, so the
+status returned to the caller is the real outcome rather than "accepted". Any pipeline exception
+marks the document `failed` with the exception message and re-raises. Two conditions are treated
+as expected failures rather than errors — no extractable text (a scan needing OCR) and zero chunks
+produced — and both set `failed` with a specific message and return without raising.
+
+`reindex()` re-runs the same pipeline from the already-stored bytes, purging the document's
+existing vectors first so a reindex cannot leave stale chunks behind if section boundaries shifted.
+
+Full detail: [DOCUMENT_PIPELINE.md](DOCUMENT_PIPELINE.md).
+
+### `SearchService`
+
+Embeds the query, converts the caller's groups into a `SecurityFilter`, asks the vector store for
+`top_k` candidates, and drops anything scoring below `RETRIEVAL_NO_MATCH_THRESHOLD`. `groups` is a
+required argument. Threshold filtering is what makes "no relevant content" an ordinary empty list
+rather than a special case.
+
+Full detail: [SEARCH_PIPELINE.md](SEARCH_PIPELINE.md).
+
+### `ChatService`
+
+Orchestrates a full turn: ensure the session exists, load and trim history, rewrite the message
+into a standalone query when there is history, retrieve, build the prompt, call the model, derive
+citations, persist both turns, and append an audit entry. Two rules matter:
+
+- **Only retrieval sees the rewritten query.** History, the answer prompt, the persisted
+  transcript and the session title all keep the user's original words.
+- **When retrieval returns nothing, the model is never called.** The answer is the fixed
+  `NO_ANSWER_RESPONSE` constant, and citations are empty. There is nothing a model could add, and
+  calling it would only create hallucination risk.
+
+Query rewriting is best-effort: any failure, or a blank result, falls back to the original message
+rather than failing the turn.
+
+Full detail: [CHAT_PIPELINE.md](CHAT_PIPELINE.md).
+
+### Pure collaborators
+
+These are concrete classes, not ports, because their behaviour does not vary by infrastructure.
+
+- **`ChunkingService`** — groups parsed blocks into sections by heading, then slides a 650-token
+  window with 100-token overlap within each section. A section under 800 tokens is emitted whole.
+  Chunks never span a heading boundary.
+- **`PromptBuilder`** — assembles the system message (grounding rules plus numbered context),
+  history turns, and the question. Also builds the separate query-rewrite prompt. Stateless and
+  fully unit-testable.
+- **`citation_builder.build_citations()`** — maps retrieved chunks to footer citations, but
+  **only for numbers the answer actually cites**. Retrieving a chunk is not evidence the model
+  used it; showing it as a source would misrepresent the answer's grounding.
+- **`security_filter_builder.build_filter()`** — the single function turning group membership into
+  a `SecurityFilter`. One definition of ACL semantics, shared by every vector store adapter.
+
+## 6. Repository pattern
+
+The three repositories abstract persistence. `domain/models/` is the logical schema; each adapter
+owns its physical shape and translates.
+
+- SQLite adapters map to SQLAlchemy ORM classes in `providers/local/sqlite_models.py`.
+- Cosmos adapters map to plain dicts through `_to_item()` / `_to_domain()` functions, with
+  datetimes serialized as ISO-8601 strings.
+
+Both sides honour the same contracts, notably: `get()` raises `DocumentNotFoundError` for an
+unknown ID, and `delete()` is a no-op for one. Cosmos containers are created on first use
+(`LazyCosmosContainer`), so a freshly provisioned, empty account works with no manual setup.
+
+See [DATABASE_DESIGN.md](DATABASE_DESIGN.md).
+
+## 7. Cross-cutting concerns
+
+**Request context.** `RequestContextMiddleware` is raw ASGI rather than `BaseHTTPMiddleware` —
+specifically so it does not buffer the SSE response. It accepts an inbound `X-Request-ID` or mints
+a UUID, exposes it as `request.state.request_id`, appends it to the response headers, and emits
+one structured access-log line per request with method, path, status, latency and user ID.
+
+**Error handling.** Four handlers cover every failure mode and produce one envelope shape:
+
+```json
+{ "error": "DocumentNotFoundError", "message": "Document not found: abc",
+  "detail": "Document not found: abc", "request_id": "..." }
+```
+
+`detail` is retained because the frontend already reads it; `error`, `message` and `request_id`
+are additive. A support conversation can therefore start from the request ID shown in the UI and
+find the exact log line.
+
+**Logging.** `configure_logging()` installs a JSON formatter at import time. Services log
+structured `extra` fields (`document_id`, `session_id`, `chunk_count`, `latency_ms`) rather than
+interpolating them into messages.
+
+**Configuration.** `Settings` never fails to construct, even with a wholly incomplete `.env` —
+that is deliberate, so the app can boot and report its own status. Validation of "is this switch
+actually usable" lives in `container.py`, which produces a specific, actionable message naming the
+exact variables required.
+
+## 8. Frontend architecture
+
+The frontend is intentionally thin. It holds no RAG logic, calls no Azure SDK other than MSAL, and
+holds no secrets. Its entire server-side surface is one rewrite rule:
+
+```ts
+async rewrites() {
+  return [{ source: "/api/:path*", destination: `${BACKEND_API_URL}/api/:path*` }];
+}
+```
+
+Consequences worth understanding:
+
+- The browser is always same-origin with the API, so **the backend ships no CORS middleware** —
+  there is no cross-origin request to permit.
+- Authorization exists in exactly one place. There is no second, JavaScript-side implementation of
+  security trimming to keep in sync.
+- `BACKEND_API_URL` is read inside `rewrites()`, which Next.js evaluates at **build** time for a
+  production build. Changing it requires a rebuild, not just a restart.
+
+Some product features are client-only because the backend has no endpoint for them: conversation
+rename/pin/delete/duplicate, search history, UI preferences, and uploaded-file sizes all live in
+`localStorage`. [FRONTEND_GUIDE.md](FRONTEND_GUIDE.md) §7 lists each one and its key, and the UI
+discloses the limitation where a user could otherwise be misled (deleting a conversation says it
+is removed "from your conversation list on this device").
+
+## 9. Known architectural gaps
+
+Documented here rather than in a footnote, because a team taking this over needs them up front.
+
+1. **Authorization is enforced at retrieval, not at the resource endpoints.** `GET /documents`,
+   `GET /documents/{id}`, `DELETE /documents/{id}`, `POST /documents/{id}/reindex` and
+   `GET /admin/audit-log` require a valid token but do not check group membership.
+   `UnauthorizedDocumentAccessError` exists and is mapped to 403, but nothing raises it. The
+   "admin-only" restriction on Dashboard, Documents and Audit Log is a **UI gate only**. See
+   [SECURITY.md](SECURITY.md) §7.
+2. **`PROVIDER_LLM=openai` is not implemented** and resolves to a service that raises.
+3. **Application Insights is configuration only.** The connection string is accepted; nothing is
+   instrumented against it, and no telemetry SDK is installed.
+4. **No infrastructure-as-code.** `infra/` and `scripts/` contain only `.gitkeep`.

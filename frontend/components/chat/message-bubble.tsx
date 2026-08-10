@@ -1,6 +1,7 @@
 "use client";
 
 import { format } from "date-fns";
+import { m } from "framer-motion";
 import { Loader2Icon, RotateCcwIcon, SearchIcon, ShieldCheckIcon } from "lucide-react";
 import dynamic from "next/dynamic";
 import { memo } from "react";
@@ -10,7 +11,24 @@ import { TypingIndicator } from "@/components/chat/typing-indicator";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import type { DisplayMessage } from "@/hooks/use-chat-stream";
+import { DURATION, EASE_OUT } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+
+// User bubbles slide in from the right, assistant bubbles fade + slide up
+// from below — this only plays once, on each bubble's own mount: `initial`
+// is captured by framer-motion at mount time and never reapplied afterward,
+// so the ~15ms content ticks during streaming (hooks/use-chat-stream.ts's
+// reveal loop) just update text in place without replaying the entrance.
+const userBubbleMotion = {
+  initial: { opacity: 0, x: 16 },
+  animate: { opacity: 1, x: 0 },
+  transition: { duration: DURATION.base, ease: EASE_OUT },
+};
+const assistantBubbleMotion = {
+  initial: { opacity: 0, y: 8 },
+  animate: { opacity: 1, y: 0 },
+  transition: { duration: DURATION.base, ease: EASE_OUT },
+};
 
 // react-markdown + rehype-highlight + highlight.js is one of the heavier
 // leaves in the chat bundle — split it out so a page that never opens chat
@@ -43,7 +61,7 @@ export const MessageBubble = memo(function MessageBubble({
 
   if (isUser) {
     return (
-      <div className="group/message flex flex-col items-end gap-1">
+      <m.div {...userBubbleMotion} className="group/message flex flex-col items-end gap-1">
         <div className="max-w-[80%] rounded-lg border border-border bg-muted px-3.5 py-2.5 text-chat-user text-foreground">
           {message.content}
         </div>
@@ -51,7 +69,7 @@ export const MessageBubble = memo(function MessageBubble({
           <span className="text-[11px] text-muted-foreground">{formatTimestamp(message.createdAt)}</span>
           <CopyButton value={message.content} label="Copy message" />
         </div>
-      </div>
+      </m.div>
     );
   }
 
@@ -62,7 +80,7 @@ export const MessageBubble = memo(function MessageBubble({
   const isNoAnswer = isDone && message.content.trim() === NO_ANSWER_TEXT;
 
   return (
-    <div className="group/message flex gap-3.5">
+    <m.div {...assistantBubbleMotion} className="group/message flex gap-3.5">
       <div
         className={cn(
           "flex size-[26px] shrink-0 items-center justify-center rounded-full bg-primary",
@@ -128,6 +146,6 @@ export const MessageBubble = memo(function MessageBubble({
           </div>
         )}
       </div>
-    </div>
+    </m.div>
   );
 });

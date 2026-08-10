@@ -3,6 +3,8 @@ from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.keyvault import load_secrets_into_env
+
 
 class Settings(BaseSettings):
     """App configuration, loaded from environment variables / .env.
@@ -80,13 +82,27 @@ class Settings(BaseSettings):
     azure_storage_container_name: str = ""
 
     # --- Azure Cosmos DB -------------------------------------------------
+    # cosmos_db_connection_string/cosmos_db_database_name predate Sprint 15
+    # (CLAUDE.md's original, pre-implementation env var sketch) and are
+    # kept but unused by CosmosDocumentRepository et al., which use the
+    # endpoint+key fields below instead (roadmap Sprint 15 §9) — see
+    # docs/IMPLEMENTATION_ROADMAP.md Sprint 15 deliverables for why both
+    # exist rather than one being renamed.
     cosmos_db_connection_string: str = ""
     cosmos_db_database_name: str = ""
+    azure_cosmos_endpoint: str = ""
+    azure_cosmos_key: str = ""
+    azure_cosmos_database: str = ""
 
     # --- Azure Entra ID --------------------------------------------------
     azure_tenant_id: str = ""
     azure_client_id: str = ""
     azure_client_secret: str = ""
+
+    # --- Azure Key Vault (roadmap Sprint 15 §7) -----------------------------
+    # Set only in deployed environments; local dev leaves this blank and
+    # get_settings() below skips Key Vault entirely. See app/core/keyvault.py.
+    azure_key_vault_url: str = ""
 
     # --- Monitoring ------------------------------------------------------
     applicationinsights_connection_string: str = ""
@@ -94,4 +110,9 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
+    # Runs once (lru_cache) before Settings() reads the environment, so a
+    # secret pulled from Key Vault is visible to the fields above exactly
+    # like one set in .env (roadmap Sprint 15 §7). No-ops locally, where
+    # AZURE_KEY_VAULT_URL is never set.
+    load_secrets_into_env()
     return Settings()

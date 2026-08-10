@@ -61,6 +61,7 @@ export function ChatView({ sessionId }: { sessionId?: string }) {
   } = useChatStream(isLocal ? undefined : sessionId);
   const historyQuery = useSessionMessages(isLocal ? undefined : sessionId);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const turnsRef = useRef<HTMLDivElement>(null);
   const loadedHistoryFor = useRef<string | undefined>(undefined);
   const isNearBottomRef = useRef(true);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
@@ -101,6 +102,7 @@ export function ChatView({ sessionId }: { sessionId?: string }) {
     }
   }, [messages]);
 
+
   useEffect(() => {
     // A brand-new conversation (or a local fork's first real message) only
     // gets its session_id from the terminal SSE "citations" event (see
@@ -136,6 +138,36 @@ export function ChatView({ sessionId }: { sessionId?: string }) {
 
   const isLoadingHistory = Boolean(sessionId) && !isLocal && historyQuery.isLoading && messages.length === 0;
   const showEmptyState = !isLoadingHistory && messages.length === 0;
+
+  useEffect(() => {
+    // The [messages] effect above is not enough on its own: it runs the moment
+    // `messages` changes, but the turns container keeps *growing* afterwards —
+    // MarkdownRenderer is a dynamic import, so the answer first paints as a
+    // one-line "…" placeholder, and the content serif and any code blocks lay
+    // out later still. Scrolling to a scrollHeight that isn't final yet left an
+    // opened conversation parked at scrollTop 0 with the Sources footer
+    // permanently below the fold (measured: 267px short, and it never
+    // recovered, because nothing scrolls afterwards to re-trigger it).
+    //
+    // Watching the container's own box re-pins on every growth instead, and
+    // only while the reader hasn't deliberately scrolled away.
+    const scroller = scrollRef.current;
+    const turns = turnsRef.current;
+    if (!scroller || !turns) return;
+
+    const observer = new ResizeObserver(() => {
+      if (!isNearBottomRef.current) return;
+      scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" });
+    });
+    observer.observe(turns);
+    // The scroller too, not just its content: resizing the window (or opening
+    // devtools, or the sidebar collapsing) changes clientHeight without
+    // changing the content, which otherwise leaves the view stranded
+    // mid-conversation with no event to correct it.
+    observer.observe(scroller);
+    return () => observer.disconnect();
+    // Re-attaches when the turns container itself mounts or unmounts.
+  }, [isLoadingHistory, showEmptyState]);
   const persona = DEMO_PERSONAS.find((p) => p.email === user?.email);
   const firstName = (persona?.displayName ?? user?.email ?? "").split(" ")[0];
   const title = showEmptyState ? "New chat" : messages[0]?.content?.slice(0, 60) || "New chat";
@@ -159,7 +191,7 @@ export function ChatView({ sessionId }: { sessionId?: string }) {
             <div className="mx-auto flex max-w-3xl flex-col gap-8 p-4 py-8 sm:p-6">
               {Array.from({ length: 3 }).map((_, i) => (
                 <div key={i} className="flex gap-3.5">
-                  <Skeleton className="size-[26px] shrink-0 rounded-full" />
+                  <Skeleton className="size-6.5 shrink-0 rounded-full" />
                   <div className="flex-1">
                     <Skeleton className="h-4 w-3/4" />
                     <Skeleton className="mt-2 h-4 w-1/2" />
@@ -212,7 +244,11 @@ export function ChatView({ sessionId }: { sessionId?: string }) {
             // area with a large empty gap below — min-h-full + justify-end
             // still scrolls normally once content overflows the container.
             <div className="flex min-h-full flex-col justify-end">
-              <div data-chat-turns className="mx-auto flex w-full max-w-[var(--chat-max-width)] flex-col gap-8 p-4 py-8 sm:p-6">
+              <div
+                ref={turnsRef}
+                data-chat-turns
+                className="mx-auto flex w-full max-w-(--chat-max-width) flex-col gap-8 p-4 py-8 sm:p-6"
+              >
                 {messages.map((message, i) => (
                   <MessageBubble
                     key={message.id}
@@ -226,11 +262,18 @@ export function ChatView({ sessionId }: { sessionId?: string }) {
           )}
         </div>
 
+        {/* Deliberately no bottom fade gradient here. One was tried, to soften
+            the mid-glyph clip where content meets the container edge, but a
+            fade over a *scrollable* region dims text the reader is still
+            trying to read — scrolled up, the last visible line washed out to
+            near-invisible and looked like the answer was being truncated. A
+            hard clip is the honest edge: it reads as "more below", which is
+            what the scrollbar and Jump-to-latest already say. */}
         {showJumpToLatest && (
           <button
             type="button"
             onClick={jumpToLatest}
-            className="absolute bottom-4 left-1/2 flex -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground shadow-md transition-colors hover:bg-muted"
+            className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground shadow-md transition-colors hover:bg-muted"
           >
             <ArrowDownIcon className="size-3.5" />
             Jump to latest
@@ -238,7 +281,7 @@ export function ChatView({ sessionId }: { sessionId?: string }) {
         )}
       </div>
 
-      <div className="mx-auto w-full max-w-[var(--chat-max-width)] p-4 sm:p-6">
+      <div className="mx-auto w-full max-w-(--chat-max-width) p-4 sm:p-6">
         <ChatInput onSend={handleSend} onStop={stopGeneration} isStreaming={isStreaming} />
       </div>
     </div>

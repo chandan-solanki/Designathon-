@@ -27,10 +27,6 @@ place instead of being re-decided per endpoint.
 import logging
 
 from fastapi import FastAPI, Request, status
-from fastapi.exception_handlers import http_exception_handler as _default_http_exception_handler
-from fastapi.exception_handlers import (
-    request_validation_exception_handler as _default_validation_exception_handler,
-)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
@@ -39,11 +35,13 @@ from starlette.responses import Response
 from app.domain.exceptions import (
     ConfigurationError,
     ConversationNotFoundError,
+    DocumentIntelligenceError,
     DocumentNotFoundError,
     EmbeddingProviderError,
     LLMGenerationError,
     ProviderUnavailableError,
     RAGError,
+    StorageProviderError,
     UnauthorizedDocumentAccessError,
     VectorSearchError,
 )
@@ -60,6 +58,8 @@ _STATUS_BY_EXCEPTION: dict[type[RAGError], int] = {
     EmbeddingProviderError: status.HTTP_502_BAD_GATEWAY,
     VectorSearchError: status.HTTP_502_BAD_GATEWAY,
     LLMGenerationError: status.HTTP_502_BAD_GATEWAY,
+    StorageProviderError: status.HTTP_502_BAD_GATEWAY,
+    DocumentIntelligenceError: status.HTTP_502_BAD_GATEWAY,
     ProviderUnavailableError: status.HTTP_503_SERVICE_UNAVAILABLE,
     ConfigurationError: status.HTTP_500_INTERNAL_SERVER_ERROR,
 }
@@ -110,17 +110,22 @@ async def _handle_rag_error(request: Request, exc: Exception) -> Response:
 
 async def _handle_http_exception(request: Request, exc: Exception) -> Response:
     assert isinstance(exc, HTTPException)
-    # Delegates to FastAPI's own handler first so headers it sets (e.g.
-    # WWW-Authenticate) and the exact `detail` shape are untouched — this
-    # only adds the error/request_id envelope fields on top.
-    default_response = await _default_http_exception_handler(request, exc)
+    # exc.headers (e.g. WWW-Authenticate) is passed straight through, not
+    # FastAPI's default handler's *response*.headers — those additionally
+    # include a content-length computed for the default {"detail": ...}
+    # body, which JSONResponse.init_headers() would then leave untouched
+    # (already present in the headers list) instead of recomputing for our
+    # larger envelope body below, corrupting the response at the HTTP
+    # framing level (uvicorn: "Response content longer than Content-Length")
+    # on every single plain HTTPException — including the 401 get_current_user
+    # raises on every unauthenticated request.
     request_id = _request_id(request)
     error_code = _STATUS_ERROR_CODE.get(exc.status_code, "HTTPError")
     message = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
     logger.warning("%s: %s", error_code, message, extra={"request_id": request_id})
     return JSONResponse(
         status_code=exc.status_code,
-        headers=default_response.headers,
+        headers=exc.headers,
         content={
             "error": error_code,
             "message": message,
@@ -131,13 +136,15 @@ async def _handle_http_exception(request: Request, exc: Exception) -> Response:
 
 
 async def _handle_validation_error(request: Request, exc: Exception) -> Response:
+    # Same bug class as _handle_http_exception above, same fix: no
+    # default_response.headers here either — RequestValidationError carries
+    # no caller-supplied headers to preserve in the first place, so there's
+    # nothing this needs from FastAPI's default handler at all.
     assert isinstance(exc, RequestValidationError)
-    default_response = await _default_validation_exception_handler(request, exc)
     request_id = _request_id(request)
     logger.info("ValidationError: %s", exc.errors(), extra={"request_id": request_id})
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        headers=default_response.headers,
         content={
             "error": "ValidationError",
             "message": "Request validation failed",

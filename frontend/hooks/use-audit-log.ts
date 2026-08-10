@@ -4,12 +4,13 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
 import { listAuditLog } from "@/services/audit-service";
 
-export function useAuditLog(params: { userId?: string; limit?: number }) {
+export function useAuditLog(params: { userId?: string; limit?: number; offset?: number }) {
   return useQuery({
-    queryKey: ["audit-log", params.userId ?? null, params.limit ?? 100],
+    queryKey: ["audit-log", params.userId ?? null, params.limit ?? 100, params.offset ?? 0],
     queryFn: () => listAuditLog(params),
-    // Bumping `limit` ("Load more") refetches the whole list — keep the
-    // previous rows on screen while that lands instead of flashing empty.
+    // Paging changes the query key, so without this the table would empty out
+    // and remount on every Next/Prev. Keeping the previous page on screen
+    // makes the swap feel instant and stops the layout jumping.
     placeholderData: keepPreviousData,
   });
 }
